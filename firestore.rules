@@ -1,0 +1,373 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn()
+        && request.auth.token.email is string
+        && request.auth.token.email_verified == true;
+    }
+
+    function callerEmail() {
+      return request.auth.token.email.lower();
+    }
+
+    function emailToKey(email) {
+      return email.lower().replace('[^a-z0-9]', '_');
+    }
+
+    function isRootAdmin() {
+      return isEmailVerified() && callerEmail() == 'classnaraya@gmail.com';
+    }
+
+    function grantDoc() {
+      return get(/databases/$(database)/documents/accessGrants/$(emailToKey(callerEmail())));
+    }
+
+    function hasActiveGrant() {
+      return isEmailVerified()
+        && exists(/databases/$(database)/documents/accessGrants/$(emailToKey(callerEmail())))
+        && grantDoc().data.status == 'active'
+        && grantDoc().data.email == callerEmail();
+    }
+
+    function isAuthorizedEditor() {
+      return isRootAdmin()
+        || (
+          hasActiveGrant()
+          && grantDoc().data.role == 'editor'
+        );
+    }
+
+    function isAuthorizedContributor() {
+      return isAuthorizedEditor()
+        || (
+          hasActiveGrant()
+          && (
+            grantDoc().data.role == 'viewer_contributor'
+            || (grantDoc().data.permissions is map && grantDoc().data.permissions.canContributeNotes == true)
+          )
+        );
+    }
+
+    function isAuthorizedViewer() {
+      return isRootAdmin() || hasActiveGrant();
+    }
+
+    function isValidAdminEmailList(listVal) {
+      return listVal is list
+        && listVal.size() >= 1
+        && listVal.size() <= 10
+        && listVal[0] is string
+        && listVal[0].size() <= 120;
+    }
+
+    function isValidPermissions(perms) {
+      return perms is map
+        && perms.keys().hasAll(['allowedModules', 'canUsePickList', 'canContributeNotes', 'canPrintExport'])
+        && perms.keys().hasOnly(['allowedModules', 'canUsePickList', 'canContributeNotes', 'canPrintExport'])
+        && perms.allowedModules is list
+        && perms.allowedModules.size() <= 12
+        && (perms.allowedModules.size() == 0 || perms.allowedModules[0] is string)
+        && perms.canUsePickList is bool
+        && perms.canContributeNotes is bool
+        && perms.canPrintExport is bool;
+    }
+
+    // Entity Validators
+    function isValidAccessGrant(data) {
+      return data.email is string && data.email.size() >= 3 && data.email.size() <= 120 && data.email == data.email.lower()
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && (!('department' in data) || (data.department is string && data.department.size() <= 80))
+        && data.role in ['editor', 'viewer_contributor', 'viewer_read_only', 'viewer']
+        && data.status in ['active', 'suspended']
+        && (!('permissions' in data) || isValidPermissions(data.permissions))
+        && (!('authProvisioned' in data) || data.authProvisioned is bool)
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
+        && data.grantedByEmail is string && data.grantedByEmail.size() >= 3 && data.grantedByEmail.size() <= 120
+        && isValidAdminEmailList(data.adminEmails)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidViewerContribution(data) {
+      return isValidId(data.authorUid)
+        && data.authorEmail is string && data.authorEmail.size() >= 3 && data.authorEmail.size() <= 120
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 100
+        && (!('vehicleId' in data) || (data.vehicleId is string && data.vehicleId.size() <= 64))
+        && (!('vin' in data) || (data.vin is string && data.vin.size() <= 64))
+        && data.targetModule in ['parts', 'manuals', 'maintenance', 'wiring', 'fault_codes', 'bulletins', 'flat_rates']
+        && (!('targetCode' in data) || (data.targetCode is string && data.targetCode.size() <= 64))
+        && data.targetTitle is string && data.targetTitle.size() >= 1 && data.targetTitle.size() <= 160
+        && data.note is string && data.note.size() >= 1 && data.note.size() <= 1000
+        && (!('relatedPartNumbers' in data) || (data.relatedPartNumbers is list && data.relatedPartNumbers.size() <= 20 && (data.relatedPartNumbers.size() == 0 || (data.relatedPartNumbers[0] is string && data.relatedPartNumbers[0].size() <= 64))))
+        && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 150000))
+        && (!('imageCaption' in data) || (data.imageCaption is string && data.imageCaption.size() <= 200))
+        && data.status in ['open', 'reviewed', 'resolved']
+        && isValidAdminEmailList(data.adminEmails)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPortalMeta(data) {
+      return data.portalTitle is string && data.portalTitle.size() >= 2 && data.portalTitle.size() <= 100
+        && data.subtitle is string && data.subtitle.size() <= 160
+        && data.vehicles is list && data.vehicles.size() <= 100
+        && (data.vehicles.size() == 0 || data.vehicles[0] is map)
+        && data.autoBackupEnabled is bool
+        && data.backupFrequencyHours is number && data.backupFrequencyHours >= 1 && data.backupFrequencyHours <= 168
+        && data.lastBackupAt is string && data.lastBackupAt.size() <= 64
+        && data.lastBackupDriveFileId is string && data.lastBackupDriveFileId.size() <= 160
+        && data.lastBackupFileName is string && data.lastBackupFileName.size() <= 200
+        && data.lastBackupBy is string && data.lastBackupBy.size() <= 120
+        && data.updatedBy is string && data.updatedBy.size() <= 120
+        && isValidAdminEmailList(data.adminEmails)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPortalSection(data) {
+      return data.sectionType in ['parts', 'manuals', 'maintenance', 'wiring', 'fault_codes', 'bulletins', 'flat_rates', 'backup_history']
+        && data.groupCode is string && data.groupCode.size() >= 1 && data.groupCode.size() <= 16
+        && data.groupTitle is string && data.groupTitle.size() >= 1 && data.groupTitle.size() <= 120
+        && data.items is list && data.items.size() <= 500
+        && (data.items.size() == 0 || data.items[0] is map)
+        && data.updatedBy is string && data.updatedBy.size() <= 120
+        && isValidAdminEmailList(data.adminEmails)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPickList(data) {
+      return isValidId(data.ownerUid)
+        && data.ownerEmail is string && data.ownerEmail.size() >= 3 && data.ownerEmail.size() <= 120
+        && data.items is list && data.items.size() <= 200
+        && (data.items.size() == 0 || data.items[0] is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Collection: accessGrants
+    match /accessGrants/{grantId} {
+      allow get: if isValidId(grantId)
+        && isEmailVerified()
+        && (emailToKey(callerEmail()) == grantId || isAuthorizedEditor());
+
+      allow list: if isEmailVerified()
+        && (
+          callerEmail() == 'classnaraya@gmail.com'
+          || (resource.data.adminEmails is list && callerEmail() in resource.data.adminEmails)
+        );
+
+      allow create: if isValidId(grantId)
+        && isEmailVerified()
+        && incoming().keys().hasAll(['email', 'displayName', 'role', 'status', 'permissions', 'grantedByEmail', 'adminEmails', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['email', 'displayName', 'department', 'role', 'status', 'permissions', 'authProvisioned', 'notes', 'grantedByEmail', 'adminEmails', 'createdAt', 'updatedAt'])
+        && isValidAccessGrant(incoming())
+        && emailToKey(incoming().email) == grantId
+        && incoming().grantedByEmail == callerEmail()
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAuthorizedEditor();
+
+      allow update: if isValidId(grantId)
+        && isEmailVerified()
+        && isValidAccessGrant(incoming())
+        && incoming().email == existing().email
+        && incoming().grantedByEmail == existing().grantedByEmail
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'department', 'role', 'status', 'permissions', 'authProvisioned', 'notes', 'adminEmails', 'updatedAt'])
+        && isAuthorizedEditor();
+
+      allow delete: if isValidId(grantId)
+        && isAuthorizedEditor()
+        && grantId != emailToKey('classnaraya@gmail.com');
+    }
+
+    // Collection: viewerContributions
+    match /viewerContributions/{contributionId} {
+      allow get: if isValidId(contributionId)
+        && isEmailVerified()
+        && (existing().authorUid == request.auth.uid || isAuthorizedEditor());
+
+      allow list: if isEmailVerified()
+        && (
+          callerEmail() == 'classnaraya@gmail.com'
+          || (resource.data.adminEmails is list && callerEmail() in resource.data.adminEmails)
+          || resource.data.authorUid == request.auth.uid
+        );
+
+      allow create: if isValidId(contributionId)
+        && isEmailVerified()
+        && incoming().keys().hasAll(['authorUid', 'authorEmail', 'authorName', 'targetModule', 'targetTitle', 'note', 'status', 'adminEmails', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['authorUid', 'authorEmail', 'authorName', 'vehicleId', 'vin', 'targetModule', 'targetCode', 'targetTitle', 'note', 'relatedPartNumbers', 'imageUrl', 'imageCaption', 'status', 'adminEmails', 'createdAt', 'updatedAt'])
+        && isValidViewerContribution(incoming())
+        && incoming().authorUid == request.auth.uid
+        && incoming().authorEmail == callerEmail()
+        && incoming().status == 'open'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAuthorizedContributor();
+
+      allow update: if isValidId(contributionId)
+        && isEmailVerified()
+        && isValidViewerContribution(incoming())
+        && incoming().authorUid == existing().authorUid
+        && incoming().authorEmail == existing().authorEmail
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAuthorizedEditor() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'note', 'relatedPartNumbers', 'imageUrl', 'imageCaption', 'targetModule', 'targetCode', 'targetTitle', 'vin', 'vehicleId', 'adminEmails', 'updatedAt']))
+          || (existing().authorUid == request.auth.uid && existing().status == 'open' && incoming().status == 'open' && incoming().diff(existing()).affectedKeys().hasOnly(['note', 'relatedPartNumbers', 'imageUrl', 'imageCaption', 'targetModule', 'targetCode', 'targetTitle', 'vin', 'vehicleId', 'updatedAt']) && isAuthorizedContributor())
+        );
+
+      allow delete: if isValidId(contributionId)
+        && isEmailVerified()
+        && (
+          isAuthorizedEditor()
+          || (existing().authorUid == request.auth.uid && isAuthorizedContributor())
+        );
+    }
+
+    // Collection: portalMeta
+    match /portalMeta/{metaId} {
+      allow get: if isValidId(metaId) && isAuthorizedViewer();
+
+      allow list: if isEmailVerified()
+        && (
+          callerEmail() == 'classnaraya@gmail.com'
+          || (resource.data.adminEmails is list && callerEmail() in resource.data.adminEmails)
+        );
+
+      allow create: if isValidId(metaId)
+        && isEmailVerified()
+        && incoming().keys().hasAll([
+          'portalTitle', 'subtitle', 'vehicles', 'autoBackupEnabled', 'backupFrequencyHours',
+          'lastBackupAt', 'lastBackupDriveFileId', 'lastBackupFileName', 'lastBackupBy',
+          'updatedBy', 'adminEmails', 'createdAt', 'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'portalTitle', 'subtitle', 'vehicles', 'autoBackupEnabled', 'backupFrequencyHours',
+          'lastBackupAt', 'lastBackupDriveFileId', 'lastBackupFileName', 'lastBackupBy',
+          'updatedBy', 'adminEmails', 'createdAt', 'updatedAt'
+        ])
+        && isValidPortalMeta(incoming())
+        && incoming().updatedBy == callerEmail()
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAuthorizedEditor();
+
+      allow update: if isValidId(metaId)
+        && isEmailVerified()
+        && isValidPortalMeta(incoming())
+        && (!('createdAt' in existing()) ? incoming().createdAt == request.time : incoming().createdAt == existing().createdAt)
+        && incoming().updatedAt == request.time
+        && incoming().updatedBy == callerEmail()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'portalTitle', 'subtitle', 'vehicles',
+          'autoBackupEnabled', 'backupFrequencyHours', 'lastBackupAt',
+          'lastBackupDriveFileId', 'lastBackupFileName', 'lastBackupBy',
+          'updatedBy', 'adminEmails', 'createdAt', 'updatedAt'
+        ])
+        && isAuthorizedEditor();
+
+      allow delete: if false;
+    }
+
+    // Collection: portalSections
+    match /portalSections/{sectionId} {
+      allow get: if isValidId(sectionId) && isAuthorizedViewer();
+
+      allow list: if isEmailVerified()
+        && (
+          callerEmail() == 'classnaraya@gmail.com'
+          || (resource.data.adminEmails is list && callerEmail() in resource.data.adminEmails)
+        );
+
+      allow create: if isValidId(sectionId)
+        && isEmailVerified()
+        && incoming().keys().hasAll(['sectionType', 'groupCode', 'groupTitle', 'items', 'updatedBy', 'adminEmails', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['sectionType', 'groupCode', 'groupTitle', 'items', 'updatedBy', 'adminEmails', 'createdAt', 'updatedAt'])
+        && isValidPortalSection(incoming())
+        && incoming().updatedBy == callerEmail()
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAuthorizedEditor();
+
+      allow update: if isValidId(sectionId)
+        && isEmailVerified()
+        && isValidPortalSection(incoming())
+        && incoming().sectionType == existing().sectionType
+        && incoming().groupCode == existing().groupCode
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().updatedBy == callerEmail()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['groupTitle', 'items', 'updatedBy', 'adminEmails', 'updatedAt'])
+        && isAuthorizedEditor();
+
+      allow delete: if isValidId(sectionId) && isAuthorizedEditor();
+    }
+
+    // Collection: pickLists
+    match /pickLists/{userId} {
+      allow get: if isValidId(userId)
+        && isEmailVerified()
+        && request.auth.uid == userId
+        && isAuthorizedViewer();
+
+      allow list: if isEmailVerified()
+        && resource.data.ownerUid == request.auth.uid;
+
+      allow create: if isValidId(userId)
+        && isEmailVerified()
+        && request.auth.uid == userId
+        && incoming().keys().hasAll(['ownerUid', 'ownerEmail', 'items', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerUid', 'ownerEmail', 'items', 'createdAt', 'updatedAt'])
+        && isValidPickList(incoming())
+        && incoming().ownerUid == request.auth.uid
+        && incoming().ownerEmail == callerEmail()
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAuthorizedViewer();
+
+      allow update: if isValidId(userId)
+        && isEmailVerified()
+        && request.auth.uid == userId
+        && isValidPickList(incoming())
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().ownerEmail == existing().ownerEmail
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['items', 'updatedAt'])
+        && isAuthorizedViewer();
+
+      allow delete: if isValidId(userId)
+        && isEmailVerified()
+        && request.auth.uid == userId
+        && isAuthorizedViewer();
+    }
+  }
+}

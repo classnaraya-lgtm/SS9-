@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="96" fill="#041E42" />
+  <rect x="48" y="48" width="416" height="416" rx="72" fill="none" stroke="#1E3A6E" stroke-width="8" />
+  <rect x="88" y="132" width="336" height="18" rx="9" fill="#D6001C" />
+  <text x="256" y="302" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-weight="800" font-size="144" letter-spacing="-4" fill="#FFFFFF">SS9</text>
+  <text x="256" y="368" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-weight="700" font-size="38" letter-spacing="8" fill="#93C5FD">PORTAL</text>
+</svg>

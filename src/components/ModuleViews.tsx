@@ -1,0 +1,4115 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  BookOpen,
+  CalendarClock,
+  Car,
+  Check,
+  CheckCircle2,
+  ChevronRight,
+  Copy,
+  Cpu,
+  Download,
+  Edit3,
+  FileSpreadsheet,
+  FileText,
+  Maximize2,
+  MessageSquarePlus,
+  Plus,
+  Printer,
+  Search,
+  Trash2,
+  Upload,
+  Wrench,
+  X,
+  Zap,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import { CsvImportModal } from './CsvImportModal';
+import { VinScopeInputs } from './VinScopeInputs';
+import {
+  PartLinkedText,
+  RelatedPartNumbersBar,
+  RelatedPartNumbersInput,
+  TechnicalImageAttachment,
+  TechnicalImagePickerInput,
+} from './PartLinkHelpers';
+import { IMG_WIRING_SCHEMATIC, SCANIA_MAIN_GROUPS } from '../data/scaniaStructure';
+import {
+  compressImageFileToDataUrl,
+  estimateSectionPayloadBytes,
+} from '../services/portalService';
+import { LOCAL_SECTION_SAFE_BYTE_LIMIT } from '../services/localPortalStore';
+import {
+  PartCatalogMatch,
+  formatPartNumberListInput,
+  parsePartNumberListInput,
+} from '../utils/partCatalogLookup';
+import {
+  extractVehicleVins,
+  formatVinListInput,
+  matchesVehicleAndVin,
+  parseVinListInput,
+} from '../utils/vehicleMatcher';
+import { ScaniaMultiShell } from './ScaniaGroupRail';
+import { usePinchZoom } from '../hooks/usePinchZoom';
+import { useResolvedMediaUrl } from '../hooks/useResolvedMediaUrl';
+import {
+  ContentModuleKey,
+  FaultCodeEntry,
+  FlatRateEntry,
+  MaintenanceSchedule,
+  ManualEntry,
+  PickListItem,
+  ServiceBulletin,
+  VehicleModel,
+  ViewerContribution,
+  WiringDiagram,
+} from '../types';
+
+const VehicleTagsPicker: React.FC<{
+  vehicles: VehicleModel[];
+  selectedIds: string[];
+  onChange: (nextIds: string[]) => void;
+}> = ({ vehicles, selectedIds, onChange }) => {
+  if (vehicles.length === 0) return null;
+  return (
+    <div>
+      <label className="block font-semibold text-slate-700 mb-1">
+        Berlaku untuk Model Kendaraan (kosongkan = Semua Model)
+      </label>
+      <div className="flex flex-wrap gap-1.5">
+        {vehicles.map((v) => {
+          const checked = selectedIds.includes(v.id);
+          return (
+            <label
+              key={v.id}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded border text-[11px] cursor-pointer ${
+                checked
+                  ? 'bg-[#041E42] text-white border-[#041E42]'
+                  : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+              }`}
+            >
+              <input
+                type="checkbox"
+                checked={checked}
+                onChange={() =>
+                  onChange(
+                    checked
+                      ? selectedIds.filter((id) => id !== v.id)
+                      : [...selectedIds, v.id]
+                  )
+                }
+                className="hidden"
+              />
+              <span>{v.modelSeries}</span>
+            </label>
+          );
+        })}
+      </div>
+    </div>
+  );
+};
+
+/* 1. WORKSHOP MANUALS */
+export const ManualsView: React.FC<{
+  items: ManualEntry[];
+  vehicles?: VehicleModel[];
+  selectedVehicleId: string;
+  activeVin?: string;
+  globalQuery: string;
+  canEdit: boolean;
+  canPrintExport: boolean;
+  onSave: (next: ManualEntry[]) => Promise<void>;
+  openTreeSignal?: number;
+}> = ({ items, vehicles = [], selectedVehicleId, activeVin = '', globalQuery, canEdit, canPrintExport, onSave, openTreeSignal = 0 }) => {
+  const [selectedGroupCode, setSelectedGroupCode] = useState<string>('01');
+  const [treeOpen, setTreeOpen] = useState<boolean>(false);
+  const [wsmTab, setWsmTab] = useState<'work' | 'function' | 'spec' | 'overview'>('work');
+
+  useEffect(() => {
+    if (openTreeSignal > 0) {
+      setTreeOpen(true);
+    }
+  }, [openTreeSignal]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editing, setEditing] = useState<ManualEntry | null>(null);
+
+  const [docCode, setDocCode] = useState('');
+  const [groupCode, setGroupCode] = useState('01');
+  const [title, setTitle] = useState('');
+  const [specialTools, setSpecialTools] = useState('');
+  const [safetyWarning, setSafetyWarning] = useState('');
+  const [functionDescInput, setFunctionDescInput] = useState('');
+  const [overviewInput, setOverviewInput] = useState('');
+  const [stepsText, setStepsText] = useState('');
+  const [torquesText, setTorquesText] = useState('');
+  const [vehicleIds, setVehicleIds] = useState<string[]>([]);
+  const [includeVinsText, setIncludeVinsText] = useState('');
+  const [excludeVinsText, setExcludeVinsText] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const vehicleFilteredItems = useMemo(() => {
+    return items.filter((m) =>
+      matchesVehicleAndVin({
+        vehicleIds: m.vehicleIds,
+        includeVins: m.includeVins,
+        excludeVins: m.excludeVins,
+        selectedVehicleId,
+        activeVin,
+      })
+    );
+  }, [items, selectedVehicleId, activeVin]);
+
+  const countsByGroup = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const grp of SCANIA_MAIN_GROUPS) {
+      map[grp.code] = 0;
+    }
+    for (const m of vehicleFilteredItems) {
+      const code = m.groupCode || '00';
+      map[code] = (map[code] || 0) + 1;
+    }
+    return map;
+  }, [vehicleFilteredItems]);
+
+  const filtered = useMemo(() => {
+    const q = globalQuery.trim().toLowerCase();
+    return vehicleFilteredItems.filter((m) => {
+      if ((m.groupCode || '00') !== selectedGroupCode) return false;
+      if (!q) return true;
+      return (
+        m.title.toLowerCase().includes(q) ||
+        m.docCode.toLowerCase().includes(q) ||
+        m.steps.some((s) => s.toLowerCase().includes(q)) ||
+        m.specialTools.toLowerCase().includes(q)
+      );
+    });
+  }, [vehicleFilteredItems, selectedGroupCode, globalQuery]);
+
+  const crossGroupMatches = useMemo(() => {
+    const q = globalQuery.trim().toLowerCase();
+    if (!q) return [];
+    return vehicleFilteredItems.filter(
+      (m) =>
+        m.title.toLowerCase().includes(q) ||
+        m.docCode.toLowerCase().includes(q) ||
+        m.steps.some((s) => s.toLowerCase().includes(q))
+    );
+  }, [vehicleFilteredItems, globalQuery]);
+
+  const currentGroupDef =
+    SCANIA_MAIN_GROUPS.find((g) => g.code === selectedGroupCode) || SCANIA_MAIN_GROUPS[1];
+
+  const active = filtered.find((m) => m.id === selectedId) || filtered[0] || null;
+
+  const parsedTools = useMemo(() => {
+    if (!active?.specialTools?.trim()) return [];
+    return active.specialTools
+      .split(/[,;\n]+/)
+      .map((raw) => raw.trim())
+      .filter(Boolean)
+      .map((item) => {
+        const match = item.match(/^([0-9]{2,6}(?:\s+[0-9]{2,4})?|[A-Z0-9-]{3,12})\s+(.+)$/);
+        if (match) {
+          return { number: match[1].trim(), designation: match[2].trim() };
+        }
+        return { number: 'STD', designation: item };
+      });
+  }, [active?.specialTools]);
+
+  const openModal = (entry: ManualEntry | null) => {
+    setEditing(entry);
+    const targetGrp = entry?.groupCode || selectedGroupCode;
+    const nextIdx = (countsByGroup[targetGrp] || 0) + 1;
+    setDocCode(entry?.docCode || `WM-${targetGrp}-${String(nextIdx).padStart(3, '0')}`);
+    setGroupCode(targetGrp);
+    setTitle(entry?.title || '');
+    setSpecialTools(entry?.specialTools || '');
+    setSafetyWarning(entry?.safetyWarning || '');
+    setFunctionDescInput(entry?.functionDescription || '');
+    setOverviewInput(entry?.overview || '');
+    setStepsText(entry ? entry.steps.join('\n') : '');
+    setTorquesText(
+      entry
+        ? entry.torques.map((t) => `${t.component} | ${t.spec} | ${t.note}`).join('\n')
+        : 'Baut Pengikat | 47 Nm | Kencangkan bertahap'
+    );
+    setVehicleIds(entry?.vehicleIds || (selectedVehicleId !== 'all' ? [selectedVehicleId] : []));
+    setIncludeVinsText(formatVinListInput(entry?.includeVins));
+    setExcludeVinsText(formatVinListInput(entry?.excludeVins));
+    setModalOpen(true);
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!title.trim()) return;
+    setSaving(true);
+    try {
+      const steps = stepsText
+        .split('\n')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const torques = torquesText
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .map((line) => {
+          const [component = '', spec = '', note = ''] = line.split('|').map((p) => p.trim());
+          return { component, spec, note };
+        });
+
+      const record: ManualEntry = {
+        id: editing?.id || `man_${Date.now()}`,
+        docCode: docCode.trim() || `WM-${groupCode}-001`,
+        groupCode,
+        title: title.trim(),
+        vehicleIds,
+        includeVins: parseVinListInput(includeVinsText),
+        excludeVins: parseVinListInput(excludeVinsText),
+        specialTools: specialTools.trim(),
+        safetyWarning: safetyWarning.trim(),
+        functionDescription: functionDescInput.trim(),
+        overview: overviewInput.trim(),
+        steps,
+        torques,
+        updatedAtIso: new Date().toISOString(),
+      };
+
+      const next = editing ? items.map((i) => (i.id === editing.id ? record : i)) : [record, ...items];
+      await onSave(next);
+      setSelectedGroupCode(groupCode);
+      setSelectedId(record.id);
+      setModalOpen(false);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDelete = async (id: string) => {
+    await onSave(items.filter((i) => i.id !== id));
+    setSelectedId(null);
+    setConfirmDeleteId(null);
+  };
+
+  const scrollToSection = (sectionDomId: string) => {
+    const el = document.getElementById(sectionDomId);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
+
+  return (
+    <>
+      <ScaniaMultiShell
+        selectedGroupCode={selectedGroupCode}
+        onSelectGroupCode={(code) => {
+          setSelectedGroupCode(code);
+          setSelectedId(null);
+          setConfirmDeleteId(null);
+        }}
+        treeOpen={treeOpen}
+        onToggleTree={setTreeOpen}
+        countsByGroup={countsByGroup}
+        subgroups={filtered.map((m) => ({
+          id: m.id,
+          code: m.docCode,
+          title: m.title,
+        }))}
+        activeSubgroupId={active?.id || null}
+        onSelectSubgroup={(id) => {
+          setSelectedId(id);
+          setConfirmDeleteId(null);
+        }}
+        canEdit={canEdit}
+        onAddSubgroup={() => openModal(null)}
+        addButtonLabel={`Tambah Manual Grup ${selectedGroupCode}`}
+        breadcrumb={
+          <>
+            <span className="text-slate-600 font-medium">WSM</span>
+            <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+            <button
+              type="button"
+              onClick={() => setTreeOpen(true)}
+              className="font-semibold text-[#0070D2] hover:underline cursor-pointer"
+            >
+              {selectedGroupCode} {currentGroupDef.title}
+            </button>
+
+            {active && (
+              <>
+                <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                <button
+                  type="button"
+                  onClick={() => setTreeOpen(true)}
+                  className="font-mono text-[#0070D2] hover:underline font-medium cursor-pointer"
+                >
+                  {active.docCode}
+                </button>
+                <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                <span className="text-slate-500 truncate max-w-[260px]">{active.title}</span>
+              </>
+            )}
+          </>
+        }
+        topBanner={
+          globalQuery.trim() && crossGroupMatches.length > 0 ? (
+            <div>
+              <p className="text-xs font-semibold text-slate-700 mb-2">
+                Hasil Pencarian Manual Lintas Grup ({crossGroupMatches.length} dokumen ditemukan)
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {crossGroupMatches.slice(0, 8).map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedGroupCode(m.groupCode || '00');
+                      setSelectedId(m.id);
+                      setTreeOpen(false);
+                    }}
+                    className="text-left px-3 py-1.5 rounded-md border border-slate-200 bg-white hover:bg-slate-100 text-xs transition-colors cursor-pointer"
+                  >
+                    <span className="font-mono font-semibold text-[#D6001C] mr-1.5">
+                      [{m.groupCode}]
+                    </span>
+                    <span className="font-medium text-slate-800">{m.title}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : undefined
+        }
+      >
+
+        {/* Selected Manual Procedure Card with Scania WSM 4-Tab Bar */}
+        <div className="flex-1 min-h-0 overflow-y-auto p-4 lg:p-5 bg-white">
+          {!active ? (
+            <div className="py-12 text-center">
+              <BookOpen className="w-10 h-10 text-slate-300 mx-auto" />
+              <p className="mt-3 text-sm font-semibold text-slate-700">
+                Belum ada dokumen manual pada Grup {selectedGroupCode} ({currentGroupDef.title}).
+              </p>
+              {canEdit && (
+                <button
+                  type="button"
+                  onClick={() => openModal(null)}
+                  className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 bg-[#041E42] text-white text-xs font-semibold rounded-lg cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Buat Manual Pertama untuk Grup {selectedGroupCode}</span>
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-5">
+              {/* Scania 4-Tab Navigation + Print/Edit Actions */}
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-0">
+                <div className="flex flex-wrap items-end gap-1 -mb-px">
+                  {(
+                    [
+                      { key: 'work', label: 'Work description' },
+                      { key: 'function', label: 'Function description' },
+                      { key: 'spec', label: 'Specification' },
+                      { key: 'overview', label: 'Overview' },
+                    ] as const
+                  ).map((tab) => {
+                    const isActiveTab = wsmTab === tab.key;
+                    return (
+                      <button
+                        key={tab.key}
+                        type="button"
+                        onClick={() => setWsmTab(tab.key)}
+                        className={`px-4 py-2 text-xs font-semibold border border-b-0 rounded-t transition-colors cursor-pointer ${
+                          isActiveTab
+                            ? 'bg-[#64748B] text-white border-[#64748B]'
+                            : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50 hover:text-slate-900'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex items-center gap-2 pb-2 no-print">
+                  {canPrintExport && (
+                    <button
+                      type="button"
+                      onClick={() => window.print()}
+                      title="Cetak Prosedur"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-[#0284C7]/40 rounded text-xs font-semibold text-[#041E42] hover:bg-slate-50 cursor-pointer"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      <span>Cetak</span>
+                    </button>
+                  )}
+                  {canEdit && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => openModal(active)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#041E42] text-white rounded text-xs font-semibold cursor-pointer"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        <span>Edit</span>
+                      </button>
+                      {confirmDeleteId === active.id ? (
+                        <div className="flex items-center gap-1 text-xs">
+                          <button
+                            type="button"
+                            onClick={() => handleDelete(active.id)}
+                            className="px-2.5 py-1.5 bg-red-600 text-white rounded font-semibold cursor-pointer"
+                          >
+                            Hapus
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="px-2.5 py-1.5 border border-slate-300 rounded font-semibold cursor-pointer"
+                          >
+                            Batal
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(active.id)}
+                          title="Hapus Manual"
+                          className="p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {/* Tab 1: Work description (Authentic Scania Procedure + Tools + Steps) */}
+              {wsmTab === 'work' && (
+                <div className="space-y-6">
+                  <div className="border-b border-slate-200 pb-2">
+                    <span className="inline-block bg-[#64748B] text-white text-xs font-semibold px-4 py-1.5 rounded-sm">
+                      Procedure
+                    </span>
+                  </div>
+
+                  <div>
+                    <h2 className="text-lg font-bold text-slate-600 border-b border-slate-300 pb-1 inline-block">
+                      {active.title} - Procedure
+                    </h2>
+
+                    {/* Clickable Anchor Links matching Scania Multi WSM */}
+                    <div className="mt-3 flex flex-col items-start gap-1 text-xs">
+                      {parsedTools.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => scrollToSection('wsm-tools')}
+                          className="font-bold text-[#0284C7] hover:underline cursor-pointer"
+                        >
+                          Tools - Special equipment &amp; fixtures
+                        </button>
+                      )}
+                      {active.safetyWarning && (
+                        <button
+                          type="button"
+                          onClick={() => scrollToSection('wsm-safety')}
+                          className="font-bold text-[#0284C7] hover:underline cursor-pointer"
+                        >
+                          Safety warning &amp; preparation
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => scrollToSection('wsm-steps')}
+                        className="font-bold text-[#0284C7] hover:underline cursor-pointer"
+                      >
+                        Removal / Fitting / Work steps ({active.steps.length})
+                      </button>
+                      {active.torques.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => scrollToSection('wsm-torques')}
+                          className="font-bold text-[#0284C7] hover:underline cursor-pointer"
+                        >
+                          Tightening torques ({active.torques.length})
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {parsedTools.length > 0 && (
+                    <div id="wsm-tools" className="space-y-2 pt-2 border-t border-slate-200">
+                      <h3 className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                        <span aria-hidden="true">▸</span>
+                        <span>Tools</span>
+                      </h3>
+                      <div className="overflow-x-auto border border-slate-200 rounded">
+                        <table className="w-full text-left text-xs">
+                          <thead className="bg-[#041E42] text-white">
+                            <tr>
+                              <th className="py-2.5 px-4 font-semibold w-40">Number</th>
+                              <th className="py-2.5 px-4 font-semibold">Designation</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-200 bg-white">
+                            {parsedTools.map((tool, idx) => (
+                              <tr key={idx} className="hover:bg-slate-50">
+                                <td className="py-2.5 px-4 font-mono font-semibold text-[#0284C7] tabular-nums">
+                                  {tool.number}
+                                </td>
+                                <td className="py-2.5 px-4 text-slate-800">{tool.designation}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+
+                  {active.safetyWarning && (
+                    <div
+                      id="wsm-safety"
+                      className="p-4 rounded-lg bg-amber-50 border border-amber-200 flex items-start gap-3"
+                    >
+                      <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                      <div className="text-xs sm:text-sm text-amber-950">
+                        <span className="font-bold block mb-0.5">Peringatan Keselamatan Kerja</span>
+                        {active.safetyWarning}
+                      </div>
+                    </div>
+                  )}
+
+                  <div id="wsm-steps">
+                    <h4 className="text-sm font-bold text-slate-900 mb-3">Langkah Kerja Standar</h4>
+                    <ol className="space-y-2.5 text-sm text-slate-700">
+                      {active.steps.map((step, idx) => (
+                        <li key={idx} className="flex items-start gap-3">
+                          <span className="font-mono text-xs font-bold bg-[#041E42] text-white w-6 h-6 rounded flex items-center justify-center shrink-0 mt-0.5 tabular-nums">
+                            {idx + 1}
+                          </span>
+                          <span className="leading-relaxed">{step}</span>
+                        </li>
+                      ))}
+                    </ol>
+                  </div>
+
+                  {active.torques.length > 0 && (
+                    <div id="wsm-torques">
+                      <h4 className="text-sm font-bold text-slate-900 mb-2">Tabel Spesifikasi Torsi</h4>
+                      <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                        <table className="w-full text-left text-xs">
+                          <thead className="bg-[#041E42] text-white">
+                            <tr>
+                              <th className="py-2.5 px-3 font-semibold">Komponen / Baut</th>
+                              <th className="py-2.5 px-3 font-semibold">Nilai Torsi</th>
+                              <th className="py-2.5 px-3 font-semibold">Catatan</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {active.torques.map((t, i) => (
+                              <tr key={i} className="hover:bg-slate-50">
+                                <td className="py-2.5 px-3 font-medium text-slate-900">{t.component}</td>
+                                <td className="py-2.5 px-3 font-mono font-semibold text-[#D6001C] tabular-nums">
+                                  {t.spec}
+                                </td>
+                                <td className="py-2.5 px-3 text-slate-600">{t.note}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Tab 2: Function description */}
+              {wsmTab === 'function' && (
+                <div className="space-y-4">
+                  <h3 className="text-base font-bold text-slate-900">
+                    Function description — {active.title}
+                  </h3>
+                  <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 text-sm text-slate-700 leading-relaxed whitespace-pre-line">
+                    {active.functionDescription?.trim() ||
+                      `Prosedur ${active.docCode} (${active.title}) berada pada Main Group ${active.groupCode} — ${currentGroupDef.title}. Gunakan panel Work description untuk urutan pembongkaran, pemasangan, dan pemeriksaan sesuai standar bengkel, serta tab Specification untuk referensi torsi dan special tools.`}
+                  </div>
+                </div>
+              )}
+
+              {/* Tab 3: Specification */}
+              {wsmTab === 'spec' && (
+                <div className="space-y-5">
+                  <div>
+                    <h3 className="text-base font-bold text-slate-900 mb-2">
+                      Specification — Tightening Torques ({active.docCode})
+                    </h3>
+                    {active.torques.length === 0 ? (
+                      <p className="text-xs text-slate-500">
+                        Belum ada spesifikasi torsi tercatat untuk dokumen ini.
+                      </p>
+                    ) : (
+                      <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                        <table className="w-full text-left text-xs">
+                          <thead className="bg-[#041E42] text-white">
+                            <tr>
+                              <th className="py-2.5 px-3 font-semibold">Komponen / Baut</th>
+                              <th className="py-2.5 px-3 font-semibold">Nilai Torsi</th>
+                              <th className="py-2.5 px-3 font-semibold">Catatan</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {active.torques.map((t, i) => (
+                              <tr key={i}>
+                                <td className="py-2.5 px-3 font-medium text-slate-900">{t.component}</td>
+                                <td className="py-2.5 px-3 font-mono font-semibold text-[#D6001C] tabular-nums">
+                                  {t.spec}
+                                </td>
+                                <td className="py-2.5 px-3 text-slate-600">{t.note}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+
+                  {parsedTools.length > 0 && (
+                    <div>
+                      <h4 className="text-sm font-bold text-slate-900 mb-2">Special Tools Specification</h4>
+                      <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                        <table className="w-full text-left text-xs">
+                          <thead className="bg-slate-100 text-slate-700 border-b border-slate-200">
+                            <tr>
+                              <th className="py-2 px-3 font-semibold w-40">Tool Number</th>
+                              <th className="py-2 px-3 font-semibold">Designation</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {parsedTools.map((tool, i) => (
+                              <tr key={i}>
+                                <td className="py-2 px-3 font-mono font-semibold text-[#041E42]">
+                                  {tool.number}
+                                </td>
+                                <td className="py-2 px-3 text-slate-700">{tool.designation}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Tab 4: Overview */}
+              {wsmTab === 'overview' && (
+                <div className="space-y-4">
+                  <h3 className="text-base font-bold text-slate-900">Overview — {active.title}</h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                    <div className="p-3 rounded-lg border border-slate-200 bg-slate-50">
+                      <span className="text-slate-500 block">Kode Dokumen</span>
+                      <span className="font-mono font-bold text-slate-900 mt-0.5 block">
+                        {active.docCode}
+                      </span>
+                    </div>
+                    <div className="p-3 rounded-lg border border-slate-200 bg-slate-50">
+                      <span className="text-slate-500 block">Main Group</span>
+                      <span className="font-semibold text-slate-900 mt-0.5 block">
+                        {active.groupCode} — {currentGroupDef.title}
+                      </span>
+                    </div>
+                    <div className="p-3 rounded-lg border border-slate-200 bg-slate-50">
+                      <span className="text-slate-500 block">Pembaruan Terakhir</span>
+                      <span className="font-mono text-slate-900 mt-0.5 block tabular-nums">
+                        {new Date(active.updatedAtIso).toLocaleDateString('id-ID')}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="p-4 rounded-lg border border-slate-200 bg-white text-sm text-slate-700 leading-relaxed whitespace-pre-line">
+                    {active.overview?.trim() ||
+                      `Dokumen WSM ini mencakup ${active.steps.length} langkah kerja standar dan ${active.torques.length} spesifikasi pengencangan torsi untuk komponen pada grup ${active.groupCode} (${currentGroupDef.title}).`}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </ScaniaMultiShell>
+
+      {modalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl max-w-2xl w-full p-6 max-h-[90vh] overflow-y-auto shadow-lg">
+            <h3 className="text-base font-bold text-slate-900">
+              {editing ? 'Edit Manual Bengkel' : 'Tambah Manual Bengkel'}
+            </h3>
+            <form onSubmit={handleSave} className="mt-4 space-y-3 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Kode Dokumen</label>
+                  <input
+                    required
+                    value={docCode}
+                    onChange={(e) => setDocCode(e.target.value)}
+                    className="w-full border border-slate-300 rounded-md px-3 py-2 font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Sub-Menu / Main Group</label>
+                  <select
+                    value={groupCode}
+                    onChange={(e) => setGroupCode(e.target.value)}
+                    className="w-full border border-slate-300 rounded-md px-3 py-2 bg-white"
+                  >
+                    {SCANIA_MAIN_GROUPS.map((g) => (
+                      <option key={g.code} value={g.code}>
+                        {g.code} - {g.title}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Special Tools</label>
+                  <input
+                    value={specialTools}
+                    onChange={(e) => setSpecialTools(e.target.value)}
+                    placeholder="99582 Puller..."
+                    className="w-full border border-slate-300 rounded-md px-3 py-2"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Judul Prosedur</label>
+                <input
+                  required
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  className="w-full border border-slate-300 rounded-md px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Peringatan Keselamatan</label>
+                <textarea
+                  rows={2}
+                  value={safetyWarning}
+                  onChange={(e) => setSafetyWarning(e.target.value)}
+                  className="w-full border border-slate-300 rounded-md px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Langkah Kerja (1 baris per langkah)
+                </label>
+                <textarea
+                  rows={5}
+                  value={stepsText}
+                  onChange={(e) => setStepsText(e.target.value)}
+                  className="w-full border border-slate-300 rounded-md px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Spesifikasi Torsi (Format: Komponen | Torsi | Catatan)
+                </label>
+                <textarea
+                  rows={3}
+                  value={torquesText}
+                  onChange={(e) => setTorquesText(e.target.value)}
+                  className="w-full border border-slate-300 rounded-md px-3 py-2 font-mono"
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Function Description (Opsional)
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={functionDescInput}
+                    onChange={(e) => setFunctionDescInput(e.target.value)}
+                    placeholder="Penjelasan cara kerja sistem..."
+                    className="w-full border border-slate-300 rounded-md px-3 py-2"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Overview / Ringkasan (Opsional)
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={overviewInput}
+                    onChange={(e) => setOverviewInput(e.target.value)}
+                    placeholder="Ringkasan ruang lingkup dokumen..."
+                    className="w-full border border-slate-300 rounded-md px-3 py-2"
+                  />
+                </div>
+              </div>
+              <VehicleTagsPicker
+                vehicles={vehicles}
+                selectedIds={vehicleIds}
+                onChange={setVehicleIds}
+              />
+              <VinScopeInputs
+                vehicles={vehicles}
+                selectedVehicleIds={vehicleIds}
+                includeVinsText={includeVinsText}
+                excludeVinsText={excludeVinsText}
+                onChangeIncludeVinsText={setIncludeVinsText}
+                onChangeExcludeVinsText={setExcludeVinsText}
+              />
+              <div className="pt-3 border-t border-slate-100 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setModalOpen(false)}
+                  className="px-4 py-2 border border-slate-300 rounded-md font-semibold cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="px-4 py-2 bg-[#041E42] text-white rounded-md font-semibold cursor-pointer"
+                >
+                  {saving ? 'Menyimpan...' : 'Simpan Manual'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </>
+  );
+};
+
+/* 2. MAINTENANCE SCHEDULES */
+export const MaintenanceView: React.FC<{
+  items: MaintenanceSchedule[];
+  vehicles: VehicleModel[];
+  selectedVehicleId: string;
+  activeVin?: string;
+  globalQuery: string;
+  canEdit: boolean;
+  onSave: (next: MaintenanceSchedule[]) => Promise<void>;
+}> = ({ items, vehicles, selectedVehicleId, activeVin = '', globalQuery, canEdit, onSave }) => {
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editing, setEditing] = useState<MaintenanceSchedule | null>(null);
+  const [intervalCode, setIntervalCode] = useState('S-Service');
+  const [title, setTitle] = useState('');
+  const [intervalKm, setIntervalKm] = useState('');
+  const [summary, setSummary] = useState('');
+  const [tasksText, setTasksText] = useState('');
+  const [vehicleIds, setVehicleIds] = useState<string[]>([]);
+  const [includeVinsText, setIncludeVinsText] = useState('');
+  const [excludeVinsText, setExcludeVinsText] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const filtered = useMemo(() => {
+    const q = globalQuery.trim().toLowerCase();
+    return items.filter((i) => {
+      const matchesVehicle = matchesVehicleAndVin({
+        vehicleIds: i.vehicleIds,
+        includeVins: i.includeVins,
+        excludeVins: i.excludeVins,
+        selectedVehicleId,
+        activeVin,
+      });
+      if (!matchesVehicle) return false;
+      if (!q) return true;
+      return (
+        i.title.toLowerCase().includes(q) ||
+        i.intervalCode.toLowerCase().includes(q) ||
+        i.tasks.some((t) => t.task.toLowerCase().includes(q))
+      );
+    });
+  }, [items, selectedVehicleId, activeVin, globalQuery]);
+
+  const openModal = (entry: MaintenanceSchedule | null) => {
+    setEditing(entry);
+    setIntervalCode(entry?.intervalCode || 'M-Service');
+    setTitle(entry?.title || '');
+    setIntervalKm(entry?.intervalKmOrHours || 'Setiap 60.000 km');
+    setSummary(entry?.summary || '');
+    setVehicleIds(
+      entry?.vehicleIds || (selectedVehicleId !== 'all' ? [selectedVehicleId] : [])
+    );
+    setIncludeVinsText(formatVinListInput(entry?.includeVins));
+    setExcludeVinsText(formatVinListInput(entry?.excludeVins));
+    setTasksText(
+      entry
+        ? entry.tasks
+            .map((t) => `${t.task} | ${t.fluidOrPart} | ${t.specification} | ${t.capacityOrQty}`)
+            .join('\n')
+        : 'Ganti Oli Mesin | Filter 2022275 | LDF-3 10W-40 | 40 Liter'
+    );
+    setModalOpen(true);
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!title.trim()) return;
+    setSaving(true);
+    try {
+      const tasks = tasksText
+        .split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .map((l) => {
+          const [task = '', fluidOrPart = '', specification = '', capacityOrQty = ''] = l
+            .split('|')
+            .map((p) => p.trim());
+          return { task, fluidOrPart, specification, capacityOrQty };
+        });
+
+      const rec: MaintenanceSchedule = {
+        id: editing?.id || `mnt_${Date.now()}`,
+        intervalCode: intervalCode.trim(),
+        title: title.trim(),
+        intervalKmOrHours: intervalKm.trim(),
+        vehicleIds,
+        includeVins: parseVinListInput(includeVinsText),
+        excludeVins: parseVinListInput(excludeVinsText),
+        summary: summary.trim(),
+        tasks,
+        updatedAtIso: new Date().toISOString(),
+      };
+      await onSave(editing ? items.map((i) => (i.id === editing.id ? rec : i)) : [...items, rec]);
+      setModalOpen(false);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-bold text-slate-900">Jadwal Perawatan &amp; Kapasitas Fluida</h2>
+          <p className="text-xs text-slate-500">
+            Program perawatan berkala S / M / L / XL, jenis pelumas, dan daftar periksa teknisi
+          </p>
+        </div>
+        {canEdit && (
+          <button
+            type="button"
+            onClick={() => openModal(null)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#041E42] text-white text-xs font-semibold rounded-lg cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Tambah Jadwal</span>
+          </button>
+        )}
+      </div>
+
+      {filtered.length === 0 ? (
+        <div className="bg-white border border-slate-200 rounded-xl p-10 text-center">
+          <CalendarClock className="w-10 h-10 text-slate-300 mx-auto" />
+          <p className="mt-3 text-sm font-semibold text-slate-700">Belum ada jadwal perawatan.</p>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {filtered.map((sch) => (
+            <div key={sch.id} className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+              <div className="px-5 py-4 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="text-xs font-mono text-[#D6001C] font-semibold">
+                    {sch.intervalCode} · {sch.intervalKmOrHours}
+                  </div>
+                  <h3 className="text-base font-bold text-slate-900 mt-0.5">{sch.title}</h3>
+                  {sch.summary && <p className="text-xs text-slate-600 mt-1">{sch.summary}</p>}
+                </div>
+                {canEdit && (
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => openModal(sch)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-white border border-slate-300 rounded text-xs font-semibold cursor-pointer"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                      <span>Edit</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onSave(items.filter((x) => x.id !== sch.id))}
+                      className="p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                )}
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-slate-200 text-slate-500">
+                    <tr>
+                      <th className="py-2.5 px-4 font-semibold">Item Perawatan</th>
+                      <th className="py-2.5 px-4 font-semibold">Part / Fluida</th>
+                      <th className="py-2.5 px-4 font-semibold">Spesifikasi</th>
+                      <th className="py-2.5 px-4 font-semibold text-right">Kapasitas / Qty</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {sch.tasks.map((t, idx) => (
+                      <tr key={idx} className="hover:bg-slate-50">
+                        <td className="py-2.5 px-4 font-medium text-slate-900">{t.task}</td>
+                        <td className="py-2.5 px-4 font-mono text-slate-700">{t.fluidOrPart}</td>
+                        <td className="py-2.5 px-4 text-slate-600">{t.specification}</td>
+                        <td className="py-2.5 px-4 text-right font-mono font-semibold text-[#041E42] tabular-nums">
+                          {t.capacityOrQty}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {modalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl max-w-2xl w-full p-6 max-h-[90vh] overflow-y-auto">
+            <h3 className="text-base font-bold text-slate-900">
+              {editing ? 'Edit Jadwal Perawatan' : 'Tambah Jadwal Perawatan'}
+            </h3>
+            <form onSubmit={handleSave} className="mt-4 space-y-3 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Kode Interval</label>
+                  <input
+                    required
+                    value={intervalCode}
+                    onChange={(e) => setIntervalCode(e.target.value)}
+                    className="w-full border border-slate-300 rounded-md px-3 py-2 font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Jarak / Jam Operasi</label>
+                  <input
+                    required
+                    value={intervalKm}
+                    onChange={(e) => setIntervalKm(e.target.value)}
+                    className="w-full border border-slate-300 rounded-md px-3 py-2"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Judul Paket Servis</label>
+                <input
+                  required
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  className="w-full border border-slate-300 rounded-md px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Ringkasan</label>
+                <input
+                  value={summary}
+                  onChange={(e) => setSummary(e.target.value)}
+                  className="w-full border border-slate-300 rounded-md px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Daftar Tugas (Format: Item | Part/Fluida | Spesifikasi | Kapasitas)
+                </label>
+                <textarea
+                  rows={5}
+                  value={tasksText}
+                  onChange={(e) => setTasksText(e.target.value)}
+                  className="w-full border border-slate-300 rounded-md px-3 py-2 font-mono"
+                />
+              </div>
+              <VehicleTagsPicker
+                vehicles={vehicles}
+                selectedIds={vehicleIds}
+                onChange={setVehicleIds}
+              />
+              <VinScopeInputs
+                vehicles={vehicles}
+                selectedVehicleIds={vehicleIds}
+                includeVinsText={includeVinsText}
+                excludeVinsText={excludeVinsText}
+                onChangeIncludeVinsText={setIncludeVinsText}
+                onChangeExcludeVinsText={setExcludeVinsText}
+              />
+              <div className="pt-3 border-t border-slate-100 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setModalOpen(false)}
+                  className="px-4 py-2 border border-slate-300 rounded-md font-semibold cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="px-4 py-2 bg-[#041E42] text-white rounded-md font-semibold cursor-pointer"
+                >
+                  {saving ? 'Menyimpan...' : 'Simpan Jadwal'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+/* 3. WIRING DIAGRAMS */
+export const WiringView: React.FC<{
+  items: WiringDiagram[];
+  vehicles?: VehicleModel[];
+  selectedVehicleId?: string;
+  activeVin?: string;
+  globalQuery: string;
+  canEdit: boolean;
+  onSave: (next: WiringDiagram[]) => Promise<void>;
+  openTreeSignal?: number;
+}> = ({ items, vehicles = [], selectedVehicleId = 'all', activeVin = '', globalQuery, canEdit, onSave, openTreeSignal = 0 }) => {
+  const [selectedGroupCode, setSelectedGroupCode] = useState<string>('01');
+  const [treeOpen, setTreeOpen] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (openTreeSignal > 0) {
+      setTreeOpen(true);
+    }
+  }, [openTreeSignal]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editing, setEditing] = useState<WiringDiagram | null>(null);
+  const [diagramCode, setDiagramCode] = useState('WD-01-001');
+  const [groupCode, setGroupCode] = useState('01');
+  const [system, setSystem] = useState('');
+  const [title, setTitle] = useState('');
+  const [schematicUrl, setSchematicUrl] = useState(IMG_WIRING_SCHEMATIC);
+  const [notes, setNotes] = useState('');
+  const [pinsText, setPinsText] = useState('');
+  const [vehicleIds, setVehicleIds] = useState<string[]>([]);
+  const [includeVinsText, setIncludeVinsText] = useState('');
+  const [excludeVinsText, setExcludeVinsText] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  const vehicleFilteredItems = useMemo(() => {
+    return items.filter((w) =>
+      matchesVehicleAndVin({
+        vehicleIds: w.vehicleIds,
+        includeVins: w.includeVins,
+        excludeVins: w.excludeVins,
+        selectedVehicleId,
+        activeVin,
+      })
+    );
+  }, [items, selectedVehicleId, activeVin]);
+
+  const countsByGroup = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const grp of SCANIA_MAIN_GROUPS) {
+      map[grp.code] = 0;
+    }
+    for (const w of vehicleFilteredItems) {
+      const code = w.groupCode || '14';
+      map[code] = (map[code] || 0) + 1;
+    }
+    return map;
+  }, [vehicleFilteredItems]);
+
+  const filtered = useMemo(() => {
+    const q = globalQuery.trim().toLowerCase();
+    return vehicleFilteredItems.filter((w) => {
+      if ((w.groupCode || '14') !== selectedGroupCode) return false;
+      if (!q) return true;
+      return (
+        w.title.toLowerCase().includes(q) ||
+        w.diagramCode.toLowerCase().includes(q) ||
+        w.system.toLowerCase().includes(q) ||
+        w.pins.some((p) => p.functionName.toLowerCase().includes(q))
+      );
+    });
+  }, [vehicleFilteredItems, selectedGroupCode, globalQuery]);
+
+  const crossGroupMatches = useMemo(() => {
+    const q = globalQuery.trim().toLowerCase();
+    if (!q) return [];
+    return vehicleFilteredItems.filter(
+      (w) =>
+        w.title.toLowerCase().includes(q) ||
+        w.diagramCode.toLowerCase().includes(q) ||
+        w.system.toLowerCase().includes(q) ||
+        w.pins.some((p) => p.functionName.toLowerCase().includes(q))
+    );
+  }, [vehicleFilteredItems, globalQuery]);
+
+  const currentGroupDef =
+    SCANIA_MAIN_GROUPS.find((g) => g.code === selectedGroupCode) || SCANIA_MAIN_GROUPS[1];
+
+  const active = filtered.find((w) => w.id === selectedId) || filtered[0] || null;
+  const resolvedSchematicUrl = useResolvedMediaUrl(active?.schematicUrl || IMG_WIRING_SCHEMATIC);
+
+  const {
+    scrollContainerRef: wiringScrollRef,
+    zoom: wiringZoom,
+    isPinching: isWiringPinching,
+    zoomIn: wiringZoomIn,
+    zoomOut: wiringZoomOut,
+    resetZoom: resetWiringZoom,
+  } = usePinchZoom({
+    minZoom: 0.75,
+    maxZoom: 10,
+    resetKey: active?.id || null,
+  });
+  const wiringZoomRef = useRef<number>(1);
+  wiringZoomRef.current = wiringZoom;
+  const wiringImgRef = useRef<HTMLImageElement | null>(null);
+  const [wiringBaseSize, setWiringBaseSize] = useState<{ width: number; height: number } | null>(
+    null
+  );
+  const wiringBaseSizeRef = useRef<{ width: number; height: number } | null>(null);
+  wiringBaseSizeRef.current = wiringBaseSize;
+
+  useEffect(() => {
+    setWiringBaseSize(null);
+    wiringBaseSizeRef.current = null;
+    const imgEl = wiringImgRef.current;
+    if (!imgEl || !active) return;
+
+    const updateSize = () => {
+      if (wiringZoomRef.current !== 1 && wiringBaseSizeRef.current !== null) return;
+      const w = imgEl.clientWidth;
+      const h = imgEl.clientHeight;
+      if (w > 0 && h > 0) {
+        setWiringBaseSize((prev) =>
+          prev && Math.abs(prev.width - w) < 0.5 && Math.abs(prev.height - h) < 0.5
+            ? prev
+            : { width: w, height: h }
+        );
+      }
+    };
+
+    updateSize();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => updateSize());
+    ro.observe(imgEl);
+    return () => ro.disconnect();
+  }, [active?.id, active?.schematicUrl]);
+
+  const openModal = (entry: WiringDiagram | null) => {
+    setEditing(entry);
+    setSaveError(null);
+    const targetGrp = entry?.groupCode || selectedGroupCode;
+    const grpInfo = SCANIA_MAIN_GROUPS.find((g) => g.code === targetGrp);
+    const nextIdx = (countsByGroup[targetGrp] || 0) + 1;
+    setDiagramCode(entry?.diagramCode || `WD-${targetGrp}-${String(nextIdx).padStart(3, '0')}`);
+    setGroupCode(targetGrp);
+    setSystem(entry?.system || grpInfo?.title || 'EMS / Powertrain');
+    setTitle(entry?.title || '');
+    setSchematicUrl(entry?.schematicUrl || IMG_WIRING_SCHEMATIC);
+    setNotes(entry?.notes || '');
+    setPinsText(
+      entry
+        ? entry.pins.map((p) => `${p.pin} | ${p.wireColor} | ${p.functionName} | ${p.signalSpec}`).join('\n')
+        : 'J1-01 | RD/WH | Power Supply +24V | 24V DC'
+    );
+    setVehicleIds(entry?.vehicleIds || (selectedVehicleId !== 'all' ? [selectedVehicleId] : []));
+    setIncludeVinsText(formatVinListInput(entry?.includeVins));
+    setExcludeVinsText(formatVinListInput(entry?.excludeVins));
+    setModalOpen(true);
+  };
+
+  const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setSaveError(null);
+    try {
+      const url = await compressImageFileToDataUrl(file, {
+        maxSvgDataUrlLength: 8_000_000,
+        targetWebpChars: 100000,
+      });
+      setSchematicUrl(url);
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Gagal memproses gambar atau SVG.');
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!title.trim()) return;
+    setSaving(true);
+    try {
+      const pins = pinsText
+        .split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .map((l) => {
+          const [pin = '', wireColor = '', functionName = '', signalSpec = ''] = l
+            .split('|')
+            .map((p) => p.trim());
+          return { pin, wireColor, functionName, signalSpec };
+        });
+
+      const rec: WiringDiagram = {
+        id: editing?.id || `wir_${Date.now()}`,
+        diagramCode: diagramCode.trim() || `WD-${groupCode}-001`,
+        groupCode,
+        title: title.trim(),
+        system: system.trim(),
+        vehicleIds,
+        includeVins: parseVinListInput(includeVinsText),
+        excludeVins: parseVinListInput(excludeVinsText),
+        schematicUrl: schematicUrl.trim() || IMG_WIRING_SCHEMATIC,
+        notes: notes.trim(),
+        pins,
+        updatedAtIso: new Date().toISOString(),
+      };
+      await onSave(editing ? items.map((i) => (i.id === editing.id ? rec : i)) : [rec, ...items]);
+      setSelectedGroupCode(groupCode);
+      setSelectedId(rec.id);
+      setModalOpen(false);
+    } catch (err) {
+      setSaveError(
+        err instanceof Error ? err.message : 'Gagal menyimpan skema. Periksa ukuran data.'
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDelete = async (id: string) => {
+    await onSave(items.filter((x) => x.id !== id));
+    setSelectedId(null);
+    setConfirmDeleteId(null);
+  };
+
+  return (
+    <>
+      <ScaniaMultiShell
+        selectedGroupCode={selectedGroupCode}
+        onSelectGroupCode={(code) => {
+          setSelectedGroupCode(code);
+          setSelectedId(null);
+          setConfirmDeleteId(null);
+        }}
+        treeOpen={treeOpen}
+        onToggleTree={setTreeOpen}
+        countsByGroup={countsByGroup}
+        subgroups={filtered.map((w) => ({
+          id: w.id,
+          code: w.diagramCode,
+          title: w.title,
+        }))}
+        activeSubgroupId={active?.id || null}
+        onSelectSubgroup={(id) => {
+          setSelectedId(id);
+          setConfirmDeleteId(null);
+        }}
+        canEdit={canEdit}
+        onAddSubgroup={() => openModal(null)}
+        addButtonLabel={`Tambah Diagram Grup ${selectedGroupCode}`}
+        breadcrumb={
+          <>
+            <span className="text-slate-600 font-medium">Wiring</span>
+            <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+            <button
+              type="button"
+              onClick={() => setTreeOpen(true)}
+              className="font-semibold text-[#0070D2] hover:underline cursor-pointer"
+            >
+              {selectedGroupCode} {currentGroupDef.title}
+            </button>
+
+            {active && (
+              <>
+                <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                <button
+                  type="button"
+                  onClick={() => setTreeOpen(true)}
+                  className="font-mono text-[#0070D2] hover:underline font-medium cursor-pointer"
+                >
+                  {active.diagramCode}
+                </button>
+                <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                <span className="text-slate-500 truncate max-w-[260px]">{active.title}</span>
+              </>
+            )}
+          </>
+        }
+        topBanner={
+          globalQuery.trim() && crossGroupMatches.length > 0 ? (
+            <div>
+              <p className="text-xs font-semibold text-slate-700 mb-2">
+                Hasil Pencarian Wiring Lintas Grup ({crossGroupMatches.length} diagram ditemukan)
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {crossGroupMatches.slice(0, 8).map((w) => (
+                  <button
+                    key={w.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedGroupCode(w.groupCode || '14');
+                      setSelectedId(w.id);
+                      setTreeOpen(false);
+                    }}
+                    className="text-left px-3 py-1.5 rounded-md border border-slate-200 bg-white hover:bg-slate-100 text-xs transition-colors cursor-pointer"
+                  >
+                    <span className="font-mono font-semibold text-[#D6001C] mr-1.5">
+                      [{w.groupCode || '14'}]
+                    </span>
+                    <span className="font-medium text-slate-800">{w.title}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : undefined
+        }
+      >
+
+        <div className="flex-1 min-h-0 overflow-y-auto p-3.5 lg:p-4 bg-white">
+        {!active ? (
+          <div className="p-10 text-center">
+            <Zap className="w-10 h-10 text-slate-300 mx-auto" />
+            <p className="mt-3 text-sm font-semibold text-slate-700">
+              Belum ada diagram kelistrikan pada Grup {selectedGroupCode} ({currentGroupDef.title}).
+            </p>
+            {canEdit && (
+              <button
+                type="button"
+                onClick={() => openModal(null)}
+                className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 bg-[#041E42] text-white text-xs font-semibold rounded-lg cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Tambah Diagram Pertama untuk Grup {selectedGroupCode}</span>
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+            <div className="xl:col-span-7 border border-slate-200 rounded-lg overflow-hidden bg-white">
+              <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <span className="font-mono text-xs font-semibold text-[#D6001C]">
+                    {active.diagramCode}
+                  </span>
+                  <span className="mx-2 text-slate-300">|</span>
+                  <span className="text-xs font-semibold text-slate-800">{active.system}</span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex items-center gap-0.5 bg-white border border-slate-200 rounded px-1 py-0.5">
+                    <button
+                      type="button"
+                      onClick={wiringZoomIn}
+                      title="Perbesar (+)"
+                      className="p-1 rounded hover:bg-slate-100 text-slate-700 cursor-pointer"
+                    >
+                      <ZoomIn className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={wiringZoomOut}
+                      title="Perkecil (-)"
+                      className="p-1 rounded hover:bg-slate-100 text-slate-700 cursor-pointer"
+                    >
+                      <ZoomOut className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={resetWiringZoom}
+                      title="Reset Zoom"
+                      className="p-1 rounded hover:bg-slate-100 text-slate-700 cursor-pointer"
+                    >
+                      <Maximize2 className="w-3 h-3" />
+                    </button>
+                    <span className="font-mono text-[11px] text-slate-500 px-1 tabular-nums">
+                      {Math.round(wiringZoom * 100)}%
+                    </span>
+                  </div>
+                  {canEdit && (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => openModal(active)}
+                        className="px-2.5 py-1 border border-slate-300 bg-white rounded text-xs font-semibold cursor-pointer"
+                      >
+                        Edit
+                      </button>
+                      {confirmDeleteId === active.id ? (
+                        <div className="flex items-center gap-1 text-xs">
+                          <button
+                            type="button"
+                            onClick={() => handleDelete(active.id)}
+                            className="px-2 py-1 bg-red-600 text-white rounded font-semibold cursor-pointer"
+                          >
+                            Hapus
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="px-2 py-1 border border-slate-300 bg-white rounded font-semibold cursor-pointer"
+                          >
+                            Batal
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(active.id)}
+                          title="Hapus Diagram"
+                          className="p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+              <div className="bg-white">
+                <h3 className="text-sm font-bold text-slate-900 px-3 pt-3 pb-2">{active.title}</h3>
+                <div
+                  ref={wiringScrollRef}
+                  style={{ touchAction: 'pan-x pan-y' }}
+                  className="max-h-[65vh] overflow-auto px-3 pb-3 bg-white select-none"
+                >
+                  <div
+                    style={
+                      wiringZoom !== 1 && wiringBaseSize
+                        ? {
+                            width: `${wiringBaseSize.width * wiringZoom}px`,
+                            height: `${wiringBaseSize.height * wiringZoom}px`,
+                          }
+                        : undefined
+                    }
+                    className={`relative mx-auto ${
+                      wiringZoom !== 1 && wiringBaseSize ? '' : 'w-full'
+                    }`}
+                  >
+                    <div
+                      style={
+                        wiringZoom !== 1 && wiringBaseSize
+                          ? isWiringPinching
+                            ? {
+                                width: `${wiringBaseSize.width}px`,
+                                height: `${wiringBaseSize.height}px`,
+                                transform: `scale(${wiringZoom})`,
+                                transformOrigin: '0 0',
+                              }
+                            : {
+                                width: `${wiringBaseSize.width * wiringZoom}px`,
+                                height: `${wiringBaseSize.height * wiringZoom}px`,
+                              }
+                          : undefined
+                      }
+                    >
+                      <img
+                        ref={wiringImgRef}
+                        src={resolvedSchematicUrl || IMG_WIRING_SCHEMATIC}
+                        alt={active.title}
+                        referrerPolicy="no-referrer"
+                        draggable={false}
+                        onLoad={(e) => {
+                          if (wiringZoomRef.current !== 1 && wiringBaseSizeRef.current !== null) {
+                            return;
+                          }
+                          const w = e.currentTarget.clientWidth;
+                          const h = e.currentTarget.clientHeight;
+                          if (w > 0 && h > 0) {
+                            setWiringBaseSize({ width: w, height: h });
+                          }
+                        }}
+                        className={
+                          wiringZoom !== 1 && wiringBaseSize
+                            ? 'w-full h-full block rounded border border-slate-100 select-none'
+                            : 'w-full h-auto block rounded border border-slate-100 select-none'
+                        }
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+              {active.notes && (
+                <div className="px-4 py-3 bg-slate-50 border-t border-slate-100 text-xs text-slate-600">
+                  {active.notes}
+                </div>
+              )}
+            </div>
+
+            <div className="xl:col-span-5 bg-white border border-slate-200 rounded-xl overflow-hidden">
+              <div className="px-4 py-3 bg-slate-50 border-b border-slate-200">
+                <h3 className="text-xs font-display font-bold uppercase tracking-wide text-slate-800">
+                  Tabel Pinout Konektor ECU
+                </h3>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-slate-200 text-slate-500">
+                    <tr>
+                      <th className="py-2.5 px-3">Pin</th>
+                      <th className="py-2.5 px-3">Warna</th>
+                      <th className="py-2.5 px-3">Fungsi Sirkuit</th>
+                      <th className="py-2.5 px-3">Sinyal</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {active.pins.map((p, idx) => (
+                      <tr key={idx} className="hover:bg-slate-50">
+                        <td className="py-2.5 px-3 font-mono font-semibold text-[#041E42]">{p.pin}</td>
+                        <td className="py-2.5 px-3 font-mono text-slate-700">{p.wireColor}</td>
+                        <td className="py-2.5 px-3 font-medium text-slate-900">{p.functionName}</td>
+                        <td className="py-2.5 px-3 font-mono text-slate-600">{p.signalSpec}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
+        </div>
+      </ScaniaMultiShell>
+
+      {modalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl max-w-xl w-full p-6 max-h-[90vh] overflow-y-auto">
+            <h3 className="text-base font-bold text-slate-900">
+              {editing ? 'Edit Diagram Kelistrikan' : 'Tambah Diagram Kelistrikan'}
+            </h3>
+            <form onSubmit={handleSave} className="mt-4 space-y-3 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Kode Diagram</label>
+                  <input
+                    required
+                    value={diagramCode}
+                    onChange={(e) => setDiagramCode(e.target.value)}
+                    className="w-full border border-slate-300 rounded-md px-3 py-2 font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Sub-Menu / Main Group</label>
+                  <select
+                    value={groupCode}
+                    onChange={(e) => setGroupCode(e.target.value)}
+                    className="w-full border border-slate-300 rounded-md px-3 py-2 bg-white"
+                  >
+                    {SCANIA_MAIN_GROUPS.map((g) => (
+                      <option key={g.code} value={g.code}>
+                        {g.code} - {g.title}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Sistem</label>
+                  <input
+                    required
+                    value={system}
+                    onChange={(e) => setSystem(e.target.value)}
+                    className="w-full border border-slate-300 rounded-md px-3 py-2"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Judul Diagram</label>
+                <input
+                  required
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  className="w-full border border-slate-300 rounded-md px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Gambar Skema</label>
+                <div className="flex items-center gap-2 mb-1.5">
+                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 rounded cursor-pointer font-semibold">
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>Unggah Gambar / SVG</span>
+                    <input type="file" accept="image/*,.svg" onChange={handleUpload} className="hidden" />
+                  </label>
+                </div>
+                <input
+                  value={schematicUrl}
+                  onChange={(e) => setSchematicUrl(e.target.value)}
+                  placeholder="URL gambar eksternal (disarankan) atau hasil unggahan"
+                  className="w-full border border-slate-300 rounded-md px-3 py-2 font-mono text-[11px]"
+                />
+                {(() => {
+                  const usedBytes = estimateSectionPayloadBytes(items);
+                  const usedKb = Math.round(usedBytes / 1024);
+                  const limitMb = Math.round(LOCAL_SECTION_SAFE_BYTE_LIMIT / (1024 * 1024));
+                  const pct = Math.min(100, Math.round((usedBytes / LOCAL_SECTION_SAFE_BYTE_LIMIT) * 100));
+                  return (
+                    <div className="mt-2 p-2 rounded bg-slate-50 border border-slate-200 text-[11px] text-slate-600">
+                      <div className="flex items-center justify-between font-medium">
+                        <span>Penyimpanan Lokal Wiring iPad (Maks {limitMb} MB):</span>
+                        <span className={`font-mono font-semibold tabular-nums ${pct >= 80 ? 'text-red-600' : 'text-slate-800'}`}>
+                          {usedKb >= 1024 ? `${(usedKb / 1024).toFixed(2)} MB` : `${usedKb} KB`} / {limitMb} MB ({pct}%)
+                        </span>
+                      </div>
+                      <div className="mt-1 h-1.5 w-full bg-slate-200 rounded-full overflow-hidden">
+                        <div
+                          className={`h-full transition-all ${pct >= 80 ? 'bg-red-600' : 'bg-[#041E42]'}`}
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
+              {saveError && (
+                <div className="p-2.5 rounded-md bg-red-50 border border-red-200 text-xs text-red-700">
+                  {saveError}
+                </div>
+              )}
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Catatan Teknis</label>
+                <input
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  className="w-full border border-slate-300 rounded-md px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Pinout (Format: Pin | Warna | Fungsi | Sinyal)
+                </label>
+                <textarea
+                  rows={4}
+                  value={pinsText}
+                  onChange={(e) => setPinsText(e.target.value)}
+                  className="w-full border border-slate-300 rounded-md px-3 py-2 font-mono"
+                />
+              </div>
+              <VehicleTagsPicker
+                vehicles={vehicles}
+                selectedIds={vehicleIds}
+                onChange={setVehicleIds}
+              />
+              <VinScopeInputs
+                vehicles={vehicles}
+                selectedVehicleIds={vehicleIds}
+                includeVinsText={includeVinsText}
+                excludeVinsText={excludeVinsText}
+                onChangeIncludeVinsText={setIncludeVinsText}
+                onChangeExcludeVinsText={setExcludeVinsText}
+              />
+              <div className="pt-3 border-t border-slate-100 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setModalOpen(false)}
+                  className="px-4 py-2 border border-slate-300 rounded-md font-semibold cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="px-4 py-2 bg-[#041E42] text-white rounded-md font-semibold cursor-pointer"
+                >
+                  {saving ? 'Menyimpan...' : 'Simpan Diagram'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </>
+  );
+};
+
+/* 4. FAULT CODES (DTC) */
+export const FaultCodesView: React.FC<{
+  items: FaultCodeEntry[];
+  vehicles: VehicleModel[];
+  selectedVehicleId: string;
+  activeVin?: string;
+  globalQuery: string;
+  canEdit: boolean;
+  onSave: (next: FaultCodeEntry[]) => Promise<void>;
+  partCatalogIndex?: Map<string, PartCatalogMatch>;
+  availableParts?: PartCatalogMatch[];
+  onNavigateToPart?: (partNumber: string, match?: PartCatalogMatch) => void;
+}> = ({
+  items,
+  vehicles,
+  selectedVehicleId,
+  activeVin = '',
+  globalQuery,
+  canEdit,
+  onSave,
+  partCatalogIndex,
+  availableParts = [],
+  onNavigateToPart,
+}) => {
+  const [ecuFilter, setEcuFilter] = useState<string>('ALL');
+  const [modalOpen, setModalOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [editing, setEditing] = useState<FaultCodeEntry | null>(null);
+  const [ecu, setEcu] = useState('EMS');
+  const [code, setCode] = useState('');
+  const [fmi, setFmi] = useState('');
+  const [severity, setSeverity] = useState<'Critical' | 'Warning' | 'Advisory'>('Warning');
+  const [title, setTitle] = useState('');
+  const [symptoms, setSymptoms] = useState('');
+  const [causesText, setCausesText] = useState('');
+  const [stepsText, setStepsText] = useState('');
+  const [relatedPartsText, setRelatedPartsText] = useState('');
+  const [imageUrl, setImageUrl] = useState('');
+  const [imageCaption, setImageCaption] = useState('');
+  const [vehicleIds, setVehicleIds] = useState<string[]>([]);
+  const [includeVinsText, setIncludeVinsText] = useState('');
+  const [excludeVinsText, setExcludeVinsText] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  const ecus = ['ALL', 'EMS', 'COO', 'OPC', 'BMS', 'APS', 'ICL', 'LAS'];
+
+  const filtered = useMemo(() => {
+    const q = globalQuery.trim().toLowerCase();
+    return items.filter((f) => {
+      const matchesVehicle = matchesVehicleAndVin({
+        vehicleIds: f.vehicleIds,
+        includeVins: f.includeVins,
+        excludeVins: f.excludeVins,
+        selectedVehicleId,
+        activeVin,
+      });
+      if (!matchesVehicle) return false;
+      if (ecuFilter !== 'ALL' && f.ecu !== ecuFilter) return false;
+      if (!q) return true;
+      return (
+        f.code.toLowerCase().includes(q) ||
+        f.title.toLowerCase().includes(q) ||
+        f.ecu.toLowerCase().includes(q) ||
+        f.symptoms.toLowerCase().includes(q) ||
+        (f.relatedPartNumbers || []).some((p) => p.toLowerCase().includes(q))
+      );
+    });
+  }, [items, selectedVehicleId, activeVin, ecuFilter, globalQuery]);
+
+  const openModal = (entry: FaultCodeEntry | null) => {
+    setEditing(entry);
+    setSaveError(null);
+    setEcu(entry?.ecu || 'EMS');
+    setCode(entry?.code || '');
+    setFmi(entry?.fmi || 'FMI 03');
+    setSeverity(entry?.severity || 'Warning');
+    setTitle(entry?.title || '');
+    setSymptoms(entry?.symptoms || '');
+    setRelatedPartsText(formatPartNumberListInput(entry?.relatedPartNumbers));
+    setImageUrl(entry?.imageUrl || '');
+    setImageCaption(entry?.imageCaption || '');
+    setVehicleIds(
+      entry?.vehicleIds || (selectedVehicleId !== 'all' ? [selectedVehicleId] : [])
+    );
+    setIncludeVinsText(formatVinListInput(entry?.includeVins));
+    setExcludeVinsText(formatVinListInput(entry?.excludeVins));
+    setCausesText(entry ? entry.possibleCauses.join('\n') : '');
+    setStepsText(entry ? entry.diagnosticSteps.join('\n') : '');
+    setModalOpen(true);
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!code.trim() || !title.trim()) return;
+    setSaving(true);
+    setSaveError(null);
+    try {
+      const rec: FaultCodeEntry = {
+        id: editing?.id || `dtc_${Date.now()}`,
+        ecu,
+        code: code.trim(),
+        fmi: fmi.trim(),
+        severity,
+        title: title.trim(),
+        vehicleIds,
+        includeVins: parseVinListInput(includeVinsText),
+        excludeVins: parseVinListInput(excludeVinsText),
+        symptoms: symptoms.trim(),
+        possibleCauses: causesText.split('\n').map((s) => s.trim()).filter(Boolean),
+        diagnosticSteps: stepsText.split('\n').map((s) => s.trim()).filter(Boolean),
+        relatedPartNumbers: parsePartNumberListInput(relatedPartsText),
+        imageUrl: imageUrl.trim(),
+        imageCaption: imageCaption.trim(),
+        updatedAtIso: new Date().toISOString(),
+      };
+      await onSave(editing ? items.map((i) => (i.id === editing.id ? rec : i)) : [rec, ...items]);
+      setModalOpen(false);
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Gagal menyimpan kode DTC.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
+          {ecus.map((item) => (
+            <button
+              key={item}
+              type="button"
+              onClick={() => setEcuFilter(item)}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                ecuFilter === item
+                  ? 'bg-white text-[#041E42] shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {item}
+            </button>
+          ))}
+        </div>
+
+        {canEdit && (
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setImportOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 text-xs font-semibold rounded-lg cursor-pointer"
+            >
+              <FileSpreadsheet className="w-4 h-4" />
+              <span>Impor CSV</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openModal(null)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#041E42] text-white text-xs font-semibold rounded-lg cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Tambah Kode DTC</span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      {filtered.length === 0 ? (
+        <div className="bg-white border border-slate-200 rounded-xl p-10 text-center">
+          <Cpu className="w-10 h-10 text-slate-300 mx-auto" />
+          <p className="mt-3 text-sm font-semibold text-slate-700">
+            Tidak ada kode kesalahan DTC yang cocok.
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {filtered.map((dtc) => (
+            <div key={dtc.id} className="bg-white border border-slate-200 rounded-xl p-5">
+              <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-slate-100">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="font-mono font-bold text-[#041E42]">{dtc.ecu}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono font-bold text-[#D6001C]">{dtc.code}</span>
+                    {dtc.fmi && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono text-slate-500">{dtc.fmi}</span>
+                      </>
+                    )}
+                    <span aria-hidden="true">·</span>
+                    <span
+                      className={`inline-flex items-center gap-1 font-semibold ${
+                        dtc.severity === 'Critical'
+                          ? 'text-red-700'
+                          : dtc.severity === 'Warning'
+                          ? 'text-amber-700'
+                          : 'text-slate-600'
+                      }`}
+                    >
+                      <AlertTriangle className="w-3.5 h-3.5" />
+                      {dtc.severity}
+                    </span>
+                  </div>
+                  <h3 className="mt-1 text-base font-bold text-slate-900">{dtc.title}</h3>
+                </div>
+                {canEdit && (
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => openModal(dtc)}
+                      className="px-2.5 py-1 border border-slate-300 rounded text-xs font-semibold cursor-pointer"
+                    >
+                      Edit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onSave(items.filter((x) => x.id !== dtc.id))}
+                      className="p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="mt-3 flex flex-col md:flex-row gap-4 items-start">
+                <div className="flex-1 min-w-0 grid grid-cols-1 md:grid-cols-3 gap-4 text-xs leading-relaxed">
+                  <div>
+                    <p className="font-semibold text-slate-900 mb-1">Gejala</p>
+                    <p className="text-slate-600">
+                      <PartLinkedText
+                        text={dtc.symptoms || '-'}
+                        partIndex={partCatalogIndex}
+                        onNavigateToPart={onNavigateToPart}
+                      />
+                    </p>
+                  </div>
+                  <div>
+                    <p className="font-semibold text-slate-900 mb-1">Kemungkinan Penyebab</p>
+                    <ul className="list-disc pl-4 space-y-1 text-slate-600">
+                      {dtc.possibleCauses.map((c, i) => (
+                        <li key={i}>
+                          <PartLinkedText
+                            text={c}
+                            partIndex={partCatalogIndex}
+                            onNavigateToPart={onNavigateToPart}
+                          />
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                  <div>
+                    <p className="font-semibold text-slate-900 mb-1">Tindakan Pemeriksaan</p>
+                    <ol className="list-decimal pl-4 space-y-1 text-slate-600">
+                      {dtc.diagnosticSteps.map((s, i) => (
+                        <li key={i}>
+                          <PartLinkedText
+                            text={s}
+                            partIndex={partCatalogIndex}
+                            onNavigateToPart={onNavigateToPart}
+                          />
+                        </li>
+                      ))}
+                    </ol>
+                  </div>
+                </div>
+
+                {dtc.imageUrl && (
+                  <TechnicalImageAttachment
+                    imageUrl={dtc.imageUrl}
+                    imageCaption={dtc.imageCaption}
+                    title={`${dtc.ecu} ${dtc.code} — ${dtc.title}`}
+                  />
+                )}
+              </div>
+
+              <RelatedPartNumbersBar
+                partNumbers={dtc.relatedPartNumbers}
+                partIndex={partCatalogIndex}
+                onNavigateToPart={onNavigateToPart}
+              />
+            </div>
+          ))}
+        </div>
+      )}
+
+      {modalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl max-w-xl w-full p-6 max-h-[90vh] overflow-y-auto">
+            <h3 className="text-base font-bold text-slate-900">
+              {editing ? 'Edit Kode DTC' : 'Tambah Kode DTC'}
+            </h3>
+            <form onSubmit={handleSave} className="mt-4 space-y-3 text-xs">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">ECU</label>
+                  <select
+                    value={ecu}
+                    onChange={(e) => setEcu(e.target.value)}
+                    className="w-full border border-slate-300 rounded-md px-2.5 py-2 bg-white font-mono"
+                  >
+                    {ecus.filter((x) => x !== 'ALL').map((x) => (
+                      <option key={x} value={x}>
+                        {x}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Kode DTC</label>
+                  <input
+                    required
+                    value={code}
+                    onChange={(e) => setCode(e.target.value)}
+                    placeholder="1284"
+                    className="w-full border border-slate-300 rounded-md px-2.5 py-2 font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">FMI</label>
+                  <input
+                    value={fmi}
+                    onChange={(e) => setFmi(e.target.value)}
+                    placeholder="FMI 18"
+                    className="w-full border border-slate-300 rounded-md px-2.5 py-2 font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Severity</label>
+                  <select
+                    value={severity}
+                    onChange={(e) =>
+                      setSeverity(e.target.value as 'Critical' | 'Warning' | 'Advisory')
+                    }
+                    className="w-full border border-slate-300 rounded-md px-2.5 py-2 bg-white"
+                  >
+                    <option value="Critical">Critical</option>
+                    <option value="Warning">Warning</option>
+                    <option value="Advisory">Advisory</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Deskripsi Fault Code</label>
+                <input
+                  required
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  className="w-full border border-slate-300 rounded-md px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Gejala di Kendaraan</label>
+                <input
+                  value={symptoms}
+                  onChange={(e) => setSymptoms(e.target.value)}
+                  className="w-full border border-slate-300 rounded-md px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Kemungkinan Penyebab (1 per baris)
+                </label>
+                <textarea
+                  rows={3}
+                  value={causesText}
+                  onChange={(e) => setCausesText(e.target.value)}
+                  className="w-full border border-slate-300 rounded-md px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Langkah Diagnostik (1 per baris)
+                </label>
+                <textarea
+                  rows={3}
+                  value={stepsText}
+                  onChange={(e) => setStepsText(e.target.value)}
+                  className="w-full border border-slate-300 rounded-md px-3 py-2"
+                />
+              </div>
+
+              <RelatedPartNumbersInput
+                valueText={relatedPartsText}
+                onChangeText={setRelatedPartsText}
+                availableParts={availableParts}
+              />
+
+              <TechnicalImagePickerInput
+                imageUrl={imageUrl}
+                imageCaption={imageCaption}
+                onChangeImageUrl={setImageUrl}
+                onChangeImageCaption={setImageCaption}
+                label="Gambar Lokasi Sensor / Part Terkait (Opsional)"
+              />
+
+              {saveError && (
+                <div className="p-2.5 rounded-md bg-red-50 border border-red-200 text-xs text-red-700">
+                  {saveError}
+                </div>
+              )}
+
+              <VehicleTagsPicker
+                vehicles={vehicles}
+                selectedIds={vehicleIds}
+                onChange={setVehicleIds}
+              />
+              <VinScopeInputs
+                vehicles={vehicles}
+                selectedVehicleIds={vehicleIds}
+                includeVinsText={includeVinsText}
+                excludeVinsText={excludeVinsText}
+                onChangeIncludeVinsText={setIncludeVinsText}
+                onChangeExcludeVinsText={setExcludeVinsText}
+              />
+              <div className="pt-3 border-t border-slate-100 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setModalOpen(false)}
+                  className="px-4 py-2 border border-slate-300 rounded-md font-semibold cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="px-4 py-2 bg-[#041E42] text-white rounded-md font-semibold cursor-pointer"
+                >
+                  {saving ? 'Menyimpan...' : 'Simpan DTC'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      <CsvImportModal
+        open={importOpen}
+        title="Impor CSV Kode Kesalahan (DTC)"
+        description="Impor massal kode DTC beserta gejala, langkah diagnostik, dan part number terkait dari file CSV atau Excel."
+        columnsHint="ECU, Code, FMI, Severity, Deskripsi, Gejala, Penyebab (pisah ;), Langkah (pisah ;), Part Terkait (pisah ;)"
+        headerTokens={['ecu', 'code', 'fmi', 'severity']}
+        sampleFilename="template-dtc-portal-ss9.csv"
+        sampleCsv={
+          'ECU,Code,FMI,Severity,Deskripsi,Gejala,Penyebab,Langkah,Part Terkait\n' +
+          'EMS,1284,FMI 18,Warning,Fuel Rail Pressure Low,Tenaga mesin berkurang,Filter solar kotor; Kebocoran saluran bahan bakar,Periksa tekanan pompa; Ganti filter bahan bakar,2731875; 2418932'
+        }
+        existingCount={items.length}
+        onClose={() => setImportOpen(false)}
+        onImport={async (rows, mode) => {
+          const imported: FaultCodeEntry[] = rows
+            .map((cols, idx): FaultCodeEntry | null => {
+              const codeVal = (cols[1] || '').trim();
+              const titleVal = (cols[4] || '').trim();
+              if (!codeVal || !titleVal) return null;
+              const rawSev = (cols[3] || '').trim().toLowerCase();
+              const sev: 'Critical' | 'Warning' | 'Advisory' =
+                rawSev === 'critical'
+                  ? 'Critical'
+                  : rawSev === 'advisory'
+                  ? 'Advisory'
+                  : 'Warning';
+              return {
+                id: `dtc_${Date.now()}_${idx}`,
+                ecu: (cols[0] || 'EMS').trim().toUpperCase(),
+                code: codeVal,
+                fmi: (cols[2] || '').trim(),
+                severity: sev,
+                title: titleVal,
+                vehicleIds: selectedVehicleId !== 'all' ? [selectedVehicleId] : [],
+                symptoms: (cols[5] || '').trim(),
+                possibleCauses: (cols[6] || '')
+                  .split(';')
+                  .map((s) => s.trim())
+                  .filter(Boolean),
+                diagnosticSteps: (cols[7] || '')
+                  .split(';')
+                  .map((s) => s.trim())
+                  .filter(Boolean),
+                relatedPartNumbers: parsePartNumberListInput(cols[8] || ''),
+                updatedAtIso: new Date().toISOString(),
+              };
+            })
+            .filter((x): x is FaultCodeEntry => x !== null);
+
+          if (imported.length === 0) {
+            throw new Error('Pastikan kolom Code dan Deskripsi DTC terisi pada setiap baris.');
+          }
+          await onSave(mode === 'append' ? [...imported, ...items] : imported);
+        }}
+      />
+    </div>
+  );
+};
+
+/* 5. SERVICE BULLETINS */
+export const BulletinsView: React.FC<{
+  items: ServiceBulletin[];
+  vehicles: VehicleModel[];
+  selectedVehicleId: string;
+  activeVin?: string;
+  globalQuery: string;
+  canEdit: boolean;
+  onSave: (next: ServiceBulletin[]) => Promise<void>;
+  partCatalogIndex?: Map<string, PartCatalogMatch>;
+  availableParts?: PartCatalogMatch[];
+  onNavigateToPart?: (partNumber: string, match?: PartCatalogMatch) => void;
+}> = ({
+  items,
+  vehicles,
+  selectedVehicleId,
+  activeVin = '',
+  globalQuery,
+  canEdit,
+  onSave,
+  partCatalogIndex,
+  availableParts = [],
+  onNavigateToPart,
+}) => {
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editing, setEditing] = useState<ServiceBulletin | null>(null);
+  const [bulletinNo, setBulletinNo] = useState('');
+  const [category, setCategory] = useState<'Technical Info' | 'Campaign' | 'Retrofit'>('Technical Info');
+  const [title, setTitle] = useState('');
+  const [effectiveDate, setEffectiveDate] = useState(new Date().toISOString().slice(0, 10));
+  const [affectedChassis, setAffectedChassis] = useState('');
+  const [summary, setSummary] = useState('');
+  const [actionRequired, setActionRequired] = useState('');
+  const [relatedPartsText, setRelatedPartsText] = useState('');
+  const [imageUrl, setImageUrl] = useState('');
+  const [imageCaption, setImageCaption] = useState('');
+  const [vehicleIds, setVehicleIds] = useState<string[]>([]);
+  const [includeVinsText, setIncludeVinsText] = useState('');
+  const [excludeVinsText, setExcludeVinsText] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  const filtered = useMemo(() => {
+    const q = globalQuery.trim().toLowerCase();
+    return items.filter((b) => {
+      const matchesVehicle = matchesVehicleAndVin({
+        vehicleIds: b.vehicleIds,
+        includeVins: b.includeVins,
+        excludeVins: b.excludeVins,
+        selectedVehicleId,
+        activeVin,
+      });
+      if (!matchesVehicle) return false;
+      if (!q) return true;
+      return (
+        b.title.toLowerCase().includes(q) ||
+        b.bulletinNo.toLowerCase().includes(q) ||
+        b.summary.toLowerCase().includes(q) ||
+        (b.relatedPartNumbers || []).some((p) => p.toLowerCase().includes(q))
+      );
+    });
+  }, [items, selectedVehicleId, activeVin, globalQuery]);
+
+  const openModal = (entry: ServiceBulletin | null) => {
+    setEditing(entry);
+    setSaveError(null);
+    setBulletinNo(entry?.bulletinNo || 'TSI-26-001');
+    setCategory(entry?.category || 'Technical Info');
+    setTitle(entry?.title || '');
+    setEffectiveDate(entry?.effectiveDate || new Date().toISOString().slice(0, 10));
+    setAffectedChassis(entry?.affectedChassis || '');
+    setSummary(entry?.summary || '');
+    setActionRequired(entry?.actionRequired || '');
+    setRelatedPartsText(formatPartNumberListInput(entry?.relatedPartNumbers));
+    setImageUrl(entry?.imageUrl || '');
+    setImageCaption(entry?.imageCaption || '');
+    setVehicleIds(
+      entry?.vehicleIds || (selectedVehicleId !== 'all' ? [selectedVehicleId] : [])
+    );
+    setIncludeVinsText(formatVinListInput(entry?.includeVins));
+    setExcludeVinsText(formatVinListInput(entry?.excludeVins));
+    setModalOpen(true);
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!title.trim()) return;
+    setSaving(true);
+    setSaveError(null);
+    try {
+      const rec: ServiceBulletin = {
+        id: editing?.id || `bul_${Date.now()}`,
+        bulletinNo: bulletinNo.trim(),
+        category,
+        title: title.trim(),
+        effectiveDate,
+        affectedChassis: affectedChassis.trim(),
+        vehicleIds,
+        includeVins: parseVinListInput(includeVinsText),
+        excludeVins: parseVinListInput(excludeVinsText),
+        summary: summary.trim(),
+        actionRequired: actionRequired.trim(),
+        relatedPartNumbers: parsePartNumberListInput(relatedPartsText),
+        imageUrl: imageUrl.trim(),
+        imageCaption: imageCaption.trim(),
+        updatedAtIso: new Date().toISOString(),
+      };
+      await onSave(editing ? items.map((i) => (i.id === editing.id ? rec : i)) : [rec, ...items]);
+      setModalOpen(false);
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Gagal menyimpan buletin.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-bold text-slate-900">Service Bulletins &amp; Kampanye Teknis</h2>
+          <p className="text-xs text-slate-500">Pembaruan teknis pabrik, kampanye keselamatan, dan instruksi retrofit</p>
+        </div>
+        {canEdit && (
+          <button
+            type="button"
+            onClick={() => openModal(null)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#041E42] text-white text-xs font-semibold rounded-lg cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Tambah Buletin</span>
+          </button>
+        )}
+      </div>
+
+      {filtered.length === 0 ? (
+        <div className="bg-white border border-slate-200 rounded-xl p-10 text-center">
+          <FileText className="w-10 h-10 text-slate-300 mx-auto" />
+          <p className="mt-3 text-sm font-semibold text-slate-700">Belum ada buletin teknis.</p>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {filtered.map((b) => (
+            <div key={b.id} className="bg-white border border-slate-200 rounded-xl p-5">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                    <span className="font-mono font-bold text-[#D6001C]">{b.bulletinNo}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-semibold text-slate-700">{b.category}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono tabular-nums">{b.effectiveDate}</span>
+                  </div>
+                  <h3 className="mt-1 text-base font-bold text-slate-900">{b.title}</h3>
+                </div>
+                {canEdit && (
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => openModal(b)}
+                      className="px-2.5 py-1 border border-slate-300 rounded text-xs font-semibold cursor-pointer"
+                    >
+                      Edit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onSave(items.filter((x) => x.id !== b.id))}
+                      className="p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="mt-2.5 flex flex-col md:flex-row gap-4 items-start">
+                <div className="flex-1 min-w-0">
+                  <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                    <PartLinkedText
+                      text={b.summary}
+                      partIndex={partCatalogIndex}
+                      onNavigateToPart={onNavigateToPart}
+                    />
+                  </p>
+                  <div className="mt-3 pt-3 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    <div>
+                      <span className="font-semibold text-slate-900">Sasis Terdampak: </span>
+                      <span className="text-slate-600">{b.affectedChassis || '-'}</span>
+                    </div>
+                    <div>
+                      <span className="font-semibold text-slate-900">Tindakan Bengkel: </span>
+                      <span className="text-slate-700">
+                        <PartLinkedText
+                          text={b.actionRequired || '-'}
+                          partIndex={partCatalogIndex}
+                          onNavigateToPart={onNavigateToPart}
+                        />
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {b.imageUrl && (
+                  <TechnicalImageAttachment
+                    imageUrl={b.imageUrl}
+                    imageCaption={b.imageCaption}
+                    title={`${b.bulletinNo} — ${b.title}`}
+                  />
+                )}
+              </div>
+
+              <RelatedPartNumbersBar
+                partNumbers={b.relatedPartNumbers}
+                partIndex={partCatalogIndex}
+                onNavigateToPart={onNavigateToPart}
+              />
+            </div>
+          ))}
+        </div>
+      )}
+
+      {modalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl max-w-xl w-full p-6 max-h-[90vh] overflow-y-auto">
+            <h3 className="text-base font-bold text-slate-900">
+              {editing ? 'Edit Buletin Teknis' : 'Tambah Buletin Teknis'}
+            </h3>
+            <form onSubmit={handleSave} className="mt-4 space-y-3 text-xs">
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">No. Buletin</label>
+                  <input
+                    required
+                    value={bulletinNo}
+                    onChange={(e) => setBulletinNo(e.target.value)}
+                    className="w-full border border-slate-300 rounded-md px-3 py-2 font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Kategori</label>
+                  <select
+                    value={category}
+                    onChange={(e) =>
+                      setCategory(e.target.value as 'Technical Info' | 'Campaign' | 'Retrofit')
+                    }
+                    className="w-full border border-slate-300 rounded-md px-2.5 py-2 bg-white"
+                  >
+                    <option value="Technical Info">Technical Info</option>
+                    <option value="Campaign">Campaign</option>
+                    <option value="Retrofit">Retrofit</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Tanggal Berlaku</label>
+                  <input
+                    type="date"
+                    value={effectiveDate}
+                    onChange={(e) => setEffectiveDate(e.target.value)}
+                    className="w-full border border-slate-300 rounded-md px-2.5 py-2 font-mono"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Judul</label>
+                <input
+                  required
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  className="w-full border border-slate-300 rounded-md px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Sasis Terdampak</label>
+                <input
+                  value={affectedChassis}
+                  onChange={(e) => setAffectedChassis(e.target.value)}
+                  className="w-full border border-slate-300 rounded-md px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Ringkasan</label>
+                <textarea
+                  rows={2}
+                  value={summary}
+                  onChange={(e) => setSummary(e.target.value)}
+                  className="w-full border border-slate-300 rounded-md px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Tindakan Wajib</label>
+                <input
+                  value={actionRequired}
+                  onChange={(e) => setActionRequired(e.target.value)}
+                  className="w-full border border-slate-300 rounded-md px-3 py-2"
+                />
+              </div>
+
+              <RelatedPartNumbersInput
+                valueText={relatedPartsText}
+                onChangeText={setRelatedPartsText}
+                availableParts={availableParts}
+              />
+
+              <TechnicalImagePickerInput
+                imageUrl={imageUrl}
+                imageCaption={imageCaption}
+                onChangeImageUrl={setImageUrl}
+                onChangeImageCaption={setImageCaption}
+                label="Gambar Lokasi / Foto Kampanye Teknis (Opsional)"
+              />
+
+              {saveError && (
+                <div className="p-2.5 rounded-md bg-red-50 border border-red-200 text-xs text-red-700">
+                  {saveError}
+                </div>
+              )}
+
+              <VehicleTagsPicker
+                vehicles={vehicles}
+                selectedIds={vehicleIds}
+                onChange={setVehicleIds}
+              />
+              <VinScopeInputs
+                vehicles={vehicles}
+                selectedVehicleIds={vehicleIds}
+                includeVinsText={includeVinsText}
+                excludeVinsText={excludeVinsText}
+                onChangeIncludeVinsText={setIncludeVinsText}
+                onChangeExcludeVinsText={setExcludeVinsText}
+              />
+              <div className="pt-3 border-t border-slate-100 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setModalOpen(false)}
+                  className="px-4 py-2 border border-slate-300 rounded-md font-semibold cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="px-4 py-2 bg-[#041E42] text-white rounded-md font-semibold cursor-pointer"
+                >
+                  {saving ? 'Menyimpan...' : 'Simpan Buletin'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+/* 6. FLAT RATE TIMES */
+export const FlatRatesView: React.FC<{
+  items: FlatRateEntry[];
+  vehicles: VehicleModel[];
+  selectedVehicleId: string;
+  activeVin?: string;
+  globalQuery: string;
+  canEdit: boolean;
+  onSave: (next: FlatRateEntry[]) => Promise<void>;
+}> = ({ items, vehicles, selectedVehicleId, activeVin = '', globalQuery, canEdit, onSave }) => {
+  const [modalOpen, setModalOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [editing, setEditing] = useState<FlatRateEntry | null>(null);
+  const [opCode, setOpCode] = useState('');
+  const [groupCode, setGroupCode] = useState('01');
+  const [description, setDescription] = useState('');
+  const [standardHours, setStandardHours] = useState('1.0');
+  const [notes, setNotes] = useState('');
+  const [vehicleIds, setVehicleIds] = useState<string[]>([]);
+  const [includeVinsText, setIncludeVinsText] = useState('');
+  const [excludeVinsText, setExcludeVinsText] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const filtered = useMemo(() => {
+    const q = globalQuery.trim().toLowerCase();
+    return items.filter((f) => {
+      const matchesVehicle = matchesVehicleAndVin({
+        vehicleIds: f.vehicleIds,
+        includeVins: f.includeVins,
+        excludeVins: f.excludeVins,
+        selectedVehicleId,
+        activeVin,
+      });
+      if (!matchesVehicle) return false;
+      if (!q) return true;
+      return (
+        f.opCode.toLowerCase().includes(q) ||
+        f.description.toLowerCase().includes(q) ||
+        f.groupCode.toLowerCase().includes(q)
+      );
+    });
+  }, [items, selectedVehicleId, activeVin, globalQuery]);
+
+  const openModal = (entry: FlatRateEntry | null) => {
+    setEditing(entry);
+    setOpCode(entry?.opCode || '01-01-10');
+    setGroupCode(entry?.groupCode || '01');
+    setDescription(entry?.description || '');
+    setStandardHours(String(entry?.standardHours ?? 1.0));
+    setNotes(entry?.notes || '');
+    setVehicleIds(
+      entry?.vehicleIds || (selectedVehicleId !== 'all' ? [selectedVehicleId] : [])
+    );
+    setIncludeVinsText(formatVinListInput(entry?.includeVins));
+    setExcludeVinsText(formatVinListInput(entry?.excludeVins));
+    setModalOpen(true);
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!opCode.trim() || !description.trim()) return;
+    setSaving(true);
+    try {
+      const rec: FlatRateEntry = {
+        id: editing?.id || `fr_${Date.now()}`,
+        opCode: opCode.trim(),
+        groupCode,
+        description: description.trim(),
+        standardHours: Math.max(0.1, Number(standardHours) || 1.0),
+        vehicleIds,
+        includeVins: parseVinListInput(includeVinsText),
+        excludeVins: parseVinListInput(excludeVinsText),
+        notes: notes.trim(),
+        updatedAtIso: new Date().toISOString(),
+      };
+      await onSave(editing ? items.map((i) => (i.id === editing.id ? rec : i)) : [...items, rec]);
+      setModalOpen(false);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+      <div className="px-5 py-4 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-base sm:text-lg font-bold text-slate-900">
+            Flat Rate Times / Waktu Kerja Standar
+          </h2>
+          <p className="text-xs text-slate-500">
+            Referensi jam kerja standar bengkel per kode operasi
+          </p>
+        </div>
+        {canEdit && (
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setImportOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 text-xs font-semibold rounded-lg cursor-pointer"
+            >
+              <FileSpreadsheet className="w-4 h-4" />
+              <span>Impor CSV</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openModal(null)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#041E42] text-white text-xs font-semibold rounded-lg cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Tambah Operasi</span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      <div className="overflow-x-auto">
+        <table className="w-full text-left text-xs">
+          <thead className="border-b border-slate-200 bg-slate-50/70 text-slate-500">
+            <tr>
+              <th className="py-2.5 px-4 font-semibold">Op Code</th>
+              <th className="py-2.5 px-4 font-semibold">Grup</th>
+              <th className="py-2.5 px-4 font-semibold">Deskripsi Pekerjaan</th>
+              <th className="py-2.5 px-4 font-semibold text-right">Std Jam</th>
+              <th className="py-2.5 px-4 font-semibold">Catatan</th>
+              {canEdit && <th className="py-2.5 px-4 font-semibold text-right">Aksi</th>}
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {filtered.length === 0 ? (
+              <tr>
+                <td colSpan={canEdit ? 6 : 5} className="py-10 text-center text-slate-500">
+                  Belum ada data waktu kerja standar.
+                </td>
+              </tr>
+            ) : (
+              filtered.map((fr) => (
+                <tr key={fr.id} className="hover:bg-slate-50">
+                  <td className="py-2.5 px-4 font-mono font-semibold text-[#041E42] whitespace-nowrap">
+                    {fr.opCode}
+                  </td>
+                  <td className="py-2.5 px-4 font-mono text-slate-600">{fr.groupCode}</td>
+                  <td className="py-2.5 px-4 font-medium text-slate-900">{fr.description}</td>
+                  <td className="py-2.5 px-4 text-right font-mono font-bold text-[#D6001C] tabular-nums">
+                    {fr.standardHours.toFixed(1)} h
+                  </td>
+                  <td className="py-2.5 px-4 text-slate-600">{fr.notes || '-'}</td>
+                  {canEdit && (
+                    <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => openModal(fr)}
+                        className="p-1 text-slate-500 hover:text-[#041E42] cursor-pointer"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onSave(items.filter((x) => x.id !== fr.id))}
+                        className="p-1 text-red-600 hover:bg-red-50 rounded ml-1 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </td>
+                  )}
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {modalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl max-w-md w-full p-6">
+            <h3 className="text-base font-bold text-slate-900">
+              {editing ? 'Edit Operasi Flat Rate' : 'Tambah Operasi Flat Rate'}
+            </h3>
+            <form onSubmit={handleSave} className="mt-4 space-y-3 text-xs">
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Op Code</label>
+                  <input
+                    required
+                    value={opCode}
+                    onChange={(e) => setOpCode(e.target.value)}
+                    className="w-full border border-slate-300 rounded-md px-2.5 py-2 font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Grup</label>
+                  <select
+                    value={groupCode}
+                    onChange={(e) => setGroupCode(e.target.value)}
+                    className="w-full border border-slate-300 rounded-md px-2.5 py-2 bg-white"
+                  >
+                    {SCANIA_MAIN_GROUPS.map((g) => (
+                      <option key={g.code} value={g.code}>
+                        {g.code}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Std Jam</label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    min="0.1"
+                    required
+                    value={standardHours}
+                    onChange={(e) => setStandardHours(e.target.value)}
+                    className="w-full border border-slate-300 rounded-md px-2.5 py-2 font-mono"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Deskripsi Pekerjaan</label>
+                <input
+                  required
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  className="w-full border border-slate-300 rounded-md px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Catatan</label>
+                <input
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  className="w-full border border-slate-300 rounded-md px-3 py-2"
+                />
+              </div>
+              <VehicleTagsPicker
+                vehicles={vehicles}
+                selectedIds={vehicleIds}
+                onChange={setVehicleIds}
+              />
+              <VinScopeInputs
+                vehicles={vehicles}
+                selectedVehicleIds={vehicleIds}
+                includeVinsText={includeVinsText}
+                excludeVinsText={excludeVinsText}
+                onChangeIncludeVinsText={setIncludeVinsText}
+                onChangeExcludeVinsText={setExcludeVinsText}
+              />
+              <div className="pt-3 border-t border-slate-100 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setModalOpen(false)}
+                  className="px-4 py-2 border border-slate-300 rounded-md font-semibold cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="px-4 py-2 bg-[#041E42] text-white rounded-md font-semibold cursor-pointer"
+                >
+                  {saving ? 'Menyimpan...' : 'Simpan'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      <CsvImportModal
+        open={importOpen}
+        title="Impor CSV Flat Rate Times"
+        description="Impor daftar kode operasi dan jam kerja standar secara massal dari CSV atau Excel."
+        columnsHint="Op Code, Grup (00-20), Deskripsi Pekerjaan, Std Jam, Catatan"
+        headerTokens={['op', 'code', 'grup', 'deskripsi', 'jam']}
+        sampleFilename="template-flat-rate-portal-ss9.csv"
+        sampleCsv={
+          'Op Code,Grup,Deskripsi Pekerjaan,Std Jam,Catatan\n' +
+          '01-10-15,01,Penggantian Gasket Cylinder Head,6.5,Termasuk penyetelan katup\n' +
+          '10-02-08,10,Ganti Brake Pad Poros Depan (Kiri/Kanan),1.4,Termasuk inspeksi kaliper'
+        }
+        existingCount={items.length}
+        onClose={() => setImportOpen(false)}
+        onImport={async (rows, mode) => {
+          const imported: FlatRateEntry[] = rows
+            .map((cols, idx) => {
+              const opVal = (cols[0] || '').trim();
+              const descVal = (cols[2] || '').trim();
+              if (!opVal || !descVal) return null;
+              const hours = Number((cols[3] || '1.0').replace(',', '.'));
+              return {
+                id: `fr_${Date.now()}_${idx}`,
+                opCode: opVal,
+                groupCode: (cols[1] || '01').trim().padStart(2, '0').slice(0, 2),
+                description: descVal,
+                standardHours: Math.max(0.1, Number.isFinite(hours) ? hours : 1.0),
+                vehicleIds: selectedVehicleId !== 'all' ? [selectedVehicleId] : [],
+                notes: (cols[4] || '').trim(),
+                updatedAtIso: new Date().toISOString(),
+              };
+            })
+            .filter((x): x is FlatRateEntry => x !== null);
+
+          if (imported.length === 0) {
+            throw new Error('Pastikan kolom Op Code dan Deskripsi Pekerjaan terisi.');
+          }
+          await onSave(mode === 'append' ? [...items, ...imported] : imported);
+        }}
+      />
+    </div>
+  );
+};
+
+/* 7. PICK LIST (PARTS REQUISITION) */
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fallback below for restricted iframe contexts
+  }
+
+  try {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.top = '-9999px';
+    textarea.style.left = '-9999px';
+    document.body.appendChild(textarea);
+    textarea.focus();
+    textarea.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+export const PickListView: React.FC<{
+  items: PickListItem[];
+  canPrintExport: boolean;
+  onUpdateItems: (next: PickListItem[]) => Promise<void>;
+}> = ({ items, canPrintExport, onUpdateItems }) => {
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [editingQtyId, setEditingQtyId] = useState<string | null>(null);
+  const [qtyDraft, setQtyDraft] = useState<string>('1');
+  const [confirmClear, setConfirmClear] = useState(false);
+
+  const triggerCopy = async (key: string, text: string) => {
+    const ok = await copyTextToClipboard(text);
+    if (ok) {
+      setCopiedKey(key);
+      setTimeout(() => {
+        setCopiedKey((prev) => (prev === key ? null : prev));
+      }, 1800);
+    }
+  };
+
+  const copyAllForSpreadsheet = () => {
+    const header = 'Part Number\tNama Part\tQuantity';
+    const rows = items.map(
+      (i) => `${i.partNumber.trim()}\t${i.description.replace(/[\r\n\t]+/g, ' ').trim()}\t${i.quantity}`
+    );
+    void triggerCopy('tsv', [header, ...rows].join('\n'));
+  };
+
+  const copyAllAsReadableText = () => {
+    const lines = items.map(
+      (i, idx) =>
+        `${idx + 1}. ${i.partNumber.trim()} | ${i.description.replace(/[\r\n]+/g, ' ').trim()} | Qty: ${i.quantity}`
+    );
+    void triggerCopy('text', lines.join('\n'));
+  };
+
+  const commitQtyEdit = (itemId: string) => {
+    const parsed = Math.min(999, Math.max(1, Number(qtyDraft) || 1));
+    setEditingQtyId(null);
+    void onUpdateItems(items.map((x) => (x.id === itemId ? { ...x, quantity: parsed } : x)));
+  };
+
+  const exportCsv = () => {
+    const header = 'Part Number,Nama Part,Quantity,Group,Assembly,Note\n';
+    const rows = items
+      .map(
+        (i) =>
+          `"${i.partNumber}","${i.description.replace(/"/g, '""')}",${i.quantity},"${i.groupCode}","${i.assemblyTitle.replace(/"/g, '""')}","${(i.note || '').replace(/"/g, '""')}"`
+      )
+      .join('\n');
+    const blob = new Blob([header + rows], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `portal-ss9-picklist-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+      <div className="px-5 py-4 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-base sm:text-lg font-bold text-slate-900">
+            Workshop Pick List (Daftar Permintaan Suku Cadang)
+          </h2>
+          <p className="text-xs text-slate-500">
+            Blok langsung kolom Part Number, Nama Part &amp; Qty untuk copas, atau gunakan tombol Salin otomatis ke Excel/WhatsApp
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 no-print">
+          <button
+            type="button"
+            disabled={items.length === 0}
+            onClick={copyAllForSpreadsheet}
+            title="Salin Part Number, Nama Part, dan Quantity dalam format kolom (siap tempel ke Excel / Google Sheets)"
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 border rounded-md text-xs font-semibold transition-colors disabled:opacity-50 cursor-pointer ${
+              copiedKey === 'tsv'
+                ? 'bg-emerald-600 border-emerald-600 text-white'
+                : 'border-slate-300 bg-white hover:bg-slate-100 text-slate-800'
+            }`}
+          >
+            {copiedKey === 'tsv' ? (
+              <Check className="w-3.5 h-3.5" />
+            ) : (
+              <Copy className="w-3.5 h-3.5" />
+            )}
+            <span>{copiedKey === 'tsv' ? 'Tersalin (Excel)' : 'Salin Tabel (Excel)'}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={items.length === 0}
+            onClick={copyAllAsReadableText}
+            title="Salin daftar rapi untuk chat / WhatsApp"
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 border rounded-md text-xs font-semibold transition-colors disabled:opacity-50 cursor-pointer ${
+              copiedKey === 'text'
+                ? 'bg-emerald-600 border-emerald-600 text-white'
+                : 'border-slate-300 bg-white hover:bg-slate-100 text-slate-800'
+            }`}
+          >
+            {copiedKey === 'text' ? (
+              <Check className="w-3.5 h-3.5" />
+            ) : (
+              <Copy className="w-3.5 h-3.5" />
+            )}
+            <span>{copiedKey === 'text' ? 'Tersalin (Teks)' : 'Salin Teks (WA)'}</span>
+          </button>
+
+          {canPrintExport && (
+            <>
+              <button
+                type="button"
+                disabled={items.length === 0}
+                onClick={exportCsv}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-50 rounded-md text-xs font-semibold text-slate-700 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Ekspor CSV</span>
+              </button>
+              <button
+                type="button"
+                disabled={items.length === 0}
+                onClick={() => window.print()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#041E42] hover:bg-[#0A2D5E] disabled:opacity-50 text-white rounded-md text-xs font-semibold cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>Cetak Daftar</span>
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {items.length === 0 ? (
+        <div className="p-12 text-center">
+          <Wrench className="w-10 h-10 text-slate-300 mx-auto" />
+          <p className="mt-3 text-sm font-semibold text-slate-700">Pick List Masih Kosong</p>
+          <p className="mt-1 text-xs text-slate-500">
+            Klik tombol &ldquo;Pick&rdquo; pada tabel Spare Parts untuk menambahkan suku cadang ke daftar ini.
+          </p>
+        </div>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs select-text">
+            <thead className="border-b border-slate-200 bg-slate-50/70 text-slate-600">
+              <tr>
+                <th className="py-2.5 px-4 font-semibold">Part Number</th>
+                <th className="py-2.5 px-4 font-semibold">Nama Part</th>
+                <th className="py-2.5 px-4 font-semibold w-32">Quantity</th>
+                <th className="py-2.5 px-4 font-semibold">Grup / Rakitan</th>
+                <th className="py-2.5 px-4 font-semibold text-right no-print select-none">Aksi</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {items.map((item) => {
+                const rowCopyKey = `row_${item.id}`;
+                const partCopyKey = `part_${item.id}`;
+                const isRowCopied = copiedKey === rowCopyKey;
+                const isPartCopied = copiedKey === partCopyKey;
+                return (
+                  <tr key={item.id} className="hover:bg-slate-50">
+                    <td className="py-2.5 px-4 font-mono font-semibold text-[#041E42] whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1.5">
+                        <span className="select-text">{item.partNumber}</span>
+                        <button
+                          type="button"
+                          onClick={() => void triggerCopy(partCopyKey, item.partNumber.trim())}
+                          title="Salin Part Number"
+                          className={`p-0.5 rounded transition-colors select-none no-print cursor-pointer ${
+                            isPartCopied
+                              ? 'text-emerald-600 bg-emerald-50'
+                              : 'text-slate-400 hover:text-[#041E42] hover:bg-slate-100'
+                          }`}
+                        >
+                          {isPartCopied ? (
+                            <Check className="w-3 h-3" />
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
+                        </button>
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-4 font-medium text-slate-900 select-text">
+                      {item.description}
+                    </td>
+                    <td className="py-2.5 px-4">
+                      {editingQtyId === item.id ? (
+                        <input
+                          type="number"
+                          min={1}
+                          max={999}
+                          autoFocus
+                          value={qtyDraft}
+                          onChange={(e) => setQtyDraft(e.target.value)}
+                          onBlur={() => commitQtyEdit(item.id)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              commitQtyEdit(item.id);
+                            } else if (e.key === 'Escape') {
+                              setEditingQtyId(null);
+                            }
+                          }}
+                          className="w-20 border border-[#041E42] rounded px-2 py-0.5 font-mono tabular-nums focus:outline-none"
+                        />
+                      ) : (
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const nextQty = Math.max(1, item.quantity - 1);
+                              void onUpdateItems(
+                                items.map((x) =>
+                                  x.id === item.id ? { ...x, quantity: nextQty } : x
+                                )
+                              );
+                            }}
+                            title="Kurangi Qty"
+                            className="w-5 h-5 inline-flex items-center justify-center rounded border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-bold select-none no-print cursor-pointer"
+                          >
+                            -
+                          </button>
+                          <span
+                            onClick={() => {
+                              setEditingQtyId(item.id);
+                              setQtyDraft(String(item.quantity));
+                            }}
+                            title="Klik untuk ubah angka Qty, atau blok untuk copas"
+                            className="min-w-[2.25rem] text-center font-mono font-semibold text-slate-900 tabular-nums select-text cursor-text px-1 py-0.5 rounded hover:bg-slate-100"
+                          >
+                            {item.quantity}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const nextQty = Math.min(999, item.quantity + 1);
+                              void onUpdateItems(
+                                items.map((x) =>
+                                  x.id === item.id ? { ...x, quantity: nextQty } : x
+                                )
+                              );
+                            }}
+                            title="Tambah Qty"
+                            className="w-5 h-5 inline-flex items-center justify-center rounded border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-bold select-none no-print cursor-pointer"
+                          >
+                            +
+                          </button>
+                        </div>
+                      )}
+                    </td>
+                    <td className="py-2.5 px-4 text-slate-500">
+                      <span className="font-mono text-[#D6001C] mr-1">[{item.groupCode}]</span>
+                      {item.assemblyTitle}
+                    </td>
+                    <td className="py-2.5 px-4 text-right whitespace-nowrap no-print select-none">
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void triggerCopy(
+                              rowCopyKey,
+                              `${item.partNumber.trim()}\t${item.description.replace(/[\r\n\t]+/g, ' ').trim()}\t${item.quantity}`
+                            )
+                          }
+                          title="Salin Part No, Nama Part & Qty baris ini"
+                          className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold transition-colors cursor-pointer ${
+                            isRowCopied
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-slate-100 hover:bg-[#041E42] hover:text-white text-slate-700'
+                          }`}
+                        >
+                          {isRowCopied ? (
+                            <Check className="w-3 h-3" />
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
+                          <span>{isRowCopied ? 'Tersalin' : 'Salin'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onUpdateItems(items.filter((x) => x.id !== item.id))}
+                          title="Hapus baris"
+                          className="p-1 text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+          <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+            <span className="inline-flex items-center gap-1.5">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+              Total {items.length} jenis suku cadang (
+              <span className="font-mono font-semibold tabular-nums">
+                {items.reduce((acc, i) => acc + i.quantity, 0)}
+              </span>{' '}
+              unit)
+            </span>
+            {confirmClear ? (
+              <div className="inline-flex items-center gap-2 no-print">
+                <span className="text-slate-700 font-medium">Kosongkan seluruh Pick List?</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmClear(false);
+                    void onUpdateItems([]);
+                  }}
+                  className="px-2.5 py-1 bg-red-600 hover:bg-red-700 text-white rounded font-semibold cursor-pointer"
+                >
+                  Ya, Kosongkan
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmClear(false)}
+                  className="px-2.5 py-1 border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 rounded font-semibold cursor-pointer"
+                >
+                  Batal
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmClear(true)}
+                className="text-red-600 hover:underline font-semibold cursor-pointer no-print"
+              >
+                Kosongkan Daftar
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+/* 8. FIELD CONTRIBUTIONS (VIEWER CONTRIBUTOR NOTES) */
+const CONTRIBUTION_MODULE_LABELS: Record<ContentModuleKey, string> = {
+  parts: 'Spare Parts (00–20)',
+  manuals: 'Workshop Manuals',
+  maintenance: 'Maintenance Schedules',
+  wiring: 'Wiring Diagrams',
+  fault_codes: 'Fault Codes (DTC)',
+  bulletins: 'Service Bulletins',
+  flat_rates: 'Flat Rate Times',
+};
+
+export const FieldContributionsView: React.FC<{
+  items: ViewerContribution[];
+  vehicles: VehicleModel[];
+  selectedVehicleId: string;
+  activeVin?: string;
+  globalQuery: string;
+  currentUid: string;
+  isEditor: boolean;
+  canContribute: boolean;
+  partCatalogIndex?: Map<string, PartCatalogMatch>;
+  availableParts?: PartCatalogMatch[];
+  onNavigateToPart?: (partNumber: string, match?: PartCatalogMatch) => void;
+  onCreate: (params: {
+    vehicleId: string;
+    vin: string;
+    targetModule: ContentModuleKey;
+    targetCode: string;
+    targetTitle: string;
+    note: string;
+    relatedPartNumbers?: string[];
+    imageUrl?: string;
+    imageCaption?: string;
+  }) => Promise<void>;
+  onUpdate: (params: {
+    id: string;
+    vehicleId: string;
+    vin: string;
+    targetModule: ContentModuleKey;
+    targetCode: string;
+    targetTitle: string;
+    note: string;
+    relatedPartNumbers?: string[];
+    imageUrl?: string;
+    imageCaption?: string;
+    status: 'open' | 'reviewed' | 'resolved';
+  }) => Promise<void>;
+  onDelete: (id: string) => Promise<void>;
+}> = ({
+  items,
+  vehicles,
+  selectedVehicleId,
+  activeVin = '',
+  globalQuery,
+  currentUid,
+  isEditor,
+  canContribute,
+  partCatalogIndex,
+  availableParts = [],
+  onNavigateToPart,
+  onCreate,
+  onUpdate,
+  onDelete,
+}) => {
+  const [selectedVin, setSelectedVin] = useState<string>(activeVin);
+  const [vinSearch, setVinSearch] = useState<string>('');
+  const [customVinInput, setCustomVinInput] = useState<string>('');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'open' | 'reviewed' | 'resolved'>('ALL');
+  const [targetModule, setTargetModule] = useState<ContentModuleKey>('parts');
+  const [targetCode, setTargetCode] = useState('');
+  const [targetTitle, setTargetTitle] = useState('');
+  const [note, setNote] = useState('');
+  const [relatedPartsText, setRelatedPartsText] = useState('');
+  const [imageUrl, setImageUrl] = useState('');
+  const [imageCaption, setImageCaption] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  const [editingItem, setEditingItem] = useState<ViewerContribution | null>(null);
+  const [editModule, setEditModule] = useState<ContentModuleKey>('parts');
+  const [editCode, setEditCode] = useState('');
+  const [editTitle, setEditTitle] = useState('');
+  const [editNote, setEditNote] = useState('');
+  const [editRelatedPartsText, setEditRelatedPartsText] = useState('');
+  const [editImageUrl, setEditImageUrl] = useState('');
+  const [editImageCaption, setEditImageCaption] = useState('');
+  const [editStatus, setEditStatus] = useState<'open' | 'reviewed' | 'resolved'>('open');
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  // Sync automatically if user picks a specific vehicle or enters via Gate 2 VIN
+  useEffect(() => {
+    if (activeVin) {
+      setSelectedVin(activeVin.toUpperCase());
+      return;
+    }
+    if (selectedVehicleId !== 'all') {
+      const matched = vehicles.find((v) => v.id === selectedVehicleId);
+      if (matched?.chassisCode) {
+        const vins = extractVehicleVins(matched.chassisCode);
+        setSelectedVin(vins[0] || matched.chassisCode.toUpperCase());
+      }
+    }
+  }, [activeVin, selectedVehicleId, vehicles]);
+
+  const vinDirectory = useMemo(() => {
+    const map = new Map<
+      string,
+      { vin: string; vehicleId: string; modelSeries: string; engineType: string; count: number }
+    >();
+
+    for (const v of vehicles) {
+      const vins = extractVehicleVins(v.chassisCode);
+      for (const code of vins) {
+        map.set(code, {
+          vin: code,
+          vehicleId: v.id,
+          modelSeries: v.modelSeries,
+          engineType: v.engineType || '-',
+          count: 0,
+        });
+      }
+    }
+
+    for (const item of items) {
+      const code = (item.vin || '').trim().toUpperCase();
+      if (!code) continue;
+      const existing = map.get(code);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        map.set(code, {
+          vin: code,
+          vehicleId: item.vehicleId || '',
+          modelSeries: 'VIN Kustom / Tambahan',
+          engineType: '-',
+          count: 1,
+        });
+      }
+    }
+
+    const q = vinSearch.trim().toLowerCase();
+    return Array.from(map.values()).filter((entry) => {
+      if (!q) return true;
+      return (
+        entry.vin.toLowerCase().includes(q) ||
+        entry.modelSeries.toLowerCase().includes(q) ||
+        entry.engineType.toLowerCase().includes(q)
+      );
+    });
+  }, [vehicles, items, vinSearch]);
+
+  const activeVehicleInfo = useMemo(() => {
+    if (!selectedVin) return null;
+    const upper = selectedVin.trim().toUpperCase();
+    return (
+      vehicles.find((v) => extractVehicleVins(v.chassisCode).includes(upper)) || null
+    );
+  }, [vehicles, selectedVin]);
+
+  const filtered = useMemo(() => {
+    if (!selectedVin) return [];
+    const q = globalQuery.trim().toLowerCase();
+    const targetVinUpper = selectedVin.trim().toUpperCase();
+    return items.filter((c) => {
+      const itemVin = (c.vin || '').trim().toUpperCase();
+      if (itemVin !== targetVinUpper) return false;
+      if (statusFilter !== 'ALL' && c.status !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        c.targetTitle.toLowerCase().includes(q) ||
+        (c.targetCode || '').toLowerCase().includes(q) ||
+        c.note.toLowerCase().includes(q) ||
+        c.authorName.toLowerCase().includes(q) ||
+        (c.relatedPartNumbers || []).some((p) => p.toLowerCase().includes(q))
+      );
+    });
+  }, [items, selectedVin, statusFilter, globalQuery]);
+
+  const handleOpenCustomVin = (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = customVinInput.trim().toUpperCase();
+    if (!clean) return;
+    setSelectedVin(clean);
+    setCustomVinInput('');
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedVin || !targetTitle.trim() || !note.trim()) return;
+    setSubmitting(true);
+    try {
+      await onCreate({
+        vehicleId: activeVehicleInfo?.id || '',
+        vin: selectedVin,
+        targetModule,
+        targetCode: targetCode.trim(),
+        targetTitle: targetTitle.trim(),
+        note: note.trim(),
+        relatedPartNumbers: parsePartNumberListInput(relatedPartsText),
+        imageUrl: imageUrl.trim(),
+        imageCaption: imageCaption.trim(),
+      });
+      setTargetCode('');
+      setTargetTitle('');
+      setNote('');
+      setRelatedPartsText('');
+      setImageUrl('');
+      setImageCaption('');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const openEditModal = (item: ViewerContribution) => {
+    setEditingItem(item);
+    setEditModule(item.targetModule);
+    setEditCode(item.targetCode || '');
+    setEditTitle(item.targetTitle);
+    setEditNote(item.note);
+    setEditRelatedPartsText(formatPartNumberListInput(item.relatedPartNumbers));
+    setEditImageUrl(item.imageUrl || '');
+    setEditImageCaption(item.imageCaption || '');
+    setEditStatus(item.status);
+  };
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingItem || !editTitle.trim() || !editNote.trim()) return;
+    setSavingEdit(true);
+    try {
+      await onUpdate({
+        id: editingItem.id,
+        vehicleId: editingItem.vehicleId || activeVehicleInfo?.id || '',
+        vin: editingItem.vin || selectedVin,
+        targetModule: editModule,
+        targetCode: editCode.trim(),
+        targetTitle: editTitle.trim(),
+        note: editNote.trim(),
+        relatedPartNumbers: parsePartNumberListInput(editRelatedPartsText),
+        imageUrl: editImageUrl.trim(),
+        imageCaption: editImageCaption.trim(),
+        status: isEditor ? editStatus : editingItem.status,
+      });
+      setEditingItem(null);
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      {/* VIN Filter Bar */}
+      <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100">
+          <div>
+            <h2 className="text-base sm:text-lg font-bold text-slate-900">
+              Catatan Lapangan Berdasarkan VIN Kendaraan
+            </h2>
+            <p className="text-xs text-slate-500">
+              Filter atau pilih Nomor VIN / Sasis kendaraan terlebih dahulu untuk membuka menu tambah, edit, dan hapus informasi lapangan
+            </p>
+          </div>
+          {selectedVin && (
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedVin('');
+                setConfirmDeleteId(null);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-300 bg-white hover:bg-slate-50 rounded-md text-xs font-semibold text-slate-700 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+              <span>Tutup / Ganti Filter VIN</span>
+            </button>
+          )}
+        </div>
+
+        <div className="mt-3 grid grid-cols-1 md:grid-cols-12 gap-3 text-xs">
+          <div className="md:col-span-4 relative">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={vinSearch}
+              onChange={(e) => setVinSearch(e.target.value)}
+              placeholder="Filter daftar VIN atau model (mis. YS2R6X4...)"
+              className="w-full border border-slate-300 rounded-md pl-8 pr-3 py-2 font-mono text-xs focus:outline-none focus:border-[#041E42]"
+            />
+          </div>
+
+          <div className="md:col-span-4 flex items-center gap-2 border border-slate-300 rounded-md px-3 py-2 bg-white">
+            <Car className="w-3.5 h-3.5 text-[#041E42] shrink-0" />
+            <select
+              aria-label="Filter VIN untuk membuka catatan lapangan"
+              value={selectedVin}
+              onChange={(e) => setSelectedVin(e.target.value)}
+              className="w-full bg-transparent font-mono font-semibold text-slate-800 focus:outline-none cursor-pointer"
+            >
+              <option value="">-- Pilih VIN untuk membuka menu --</option>
+              {vinDirectory.map((entry) => (
+                <option key={entry.vin} value={entry.vin}>
+                  {entry.vin} ({entry.modelSeries}) [{entry.count}]
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <form onSubmit={handleOpenCustomVin} className="md:col-span-4 flex items-center gap-2">
+            <input
+              type="text"
+              value={customVinInput}
+              onChange={(e) => setCustomVinInput(e.target.value)}
+              placeholder="Atau ketik VIN baru..."
+              className="flex-1 border border-slate-300 rounded-md px-3 py-2 font-mono uppercase text-xs"
+            />
+            <button
+              type="submit"
+              className="px-3 py-2 bg-[#041E42] hover:bg-[#0A2D5E] text-white font-semibold rounded-md whitespace-nowrap cursor-pointer"
+            >
+              Buka VIN
+            </button>
+          </form>
+        </div>
+      </div>
+
+      {/* Step 1: VIN Directory Selector when no VIN is opened yet */}
+      {!selectedVin ? (
+        <div className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6">
+          <div className="flex items-center justify-between gap-3 mb-4">
+            <h3 className="text-sm font-bold text-slate-900">
+              Pilih Unit / Nomor VIN ({vinDirectory.length})
+            </h3>
+            <span className="text-xs text-slate-500">
+              Klik salah satu kartu VIN untuk membuka menunya
+            </span>
+          </div>
+
+          {vinDirectory.length === 0 ? (
+            <div className="py-10 text-center text-xs text-slate-500">
+              Tidak ada VIN yang cocok dengan filter pencarian. Anda dapat mengetikkan nomor VIN baru pada kolom &ldquo;Atau ketik VIN baru...&rdquo; di atas.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+              {vinDirectory.map((entry) => (
+                <button
+                  key={entry.vin}
+                  type="button"
+                  onClick={() => setSelectedVin(entry.vin)}
+                  className="text-left p-4 rounded-xl border border-slate-200 hover:border-[#041E42] hover:bg-slate-50 transition-colors cursor-pointer"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-xs font-bold text-[#D6001C]">
+                      {entry.vin}
+                    </span>
+                    <span className="font-mono text-[11px] font-semibold text-[#041E42] tabular-nums">
+                      {entry.count} catatan
+                    </span>
+                  </div>
+                  <p className="mt-1 text-sm font-bold text-slate-900">{entry.modelSeries}</p>
+                  <p className="mt-0.5 text-xs text-slate-500">{entry.engineType}</p>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      ) : (
+        /* Step 2: Opened Menu for the Selected VIN */
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+          {canContribute && (
+            <form
+              onSubmit={handleSubmit}
+              className="xl:col-span-4 bg-white border border-slate-200 rounded-xl p-5 space-y-3.5 text-xs"
+            >
+              <div className="pb-2.5 border-b border-slate-100">
+                <div className="flex items-center gap-2">
+                  <MessageSquarePlus className="w-4 h-4 text-[#041E42]" />
+                  <h3 className="text-sm font-bold text-slate-900">Tambah Informasi Catatan VIN</h3>
+                </div>
+                <div className="mt-1.5 font-mono text-xs font-bold text-[#D6001C]">
+                  VIN: {selectedVin}
+                </div>
+                {activeVehicleInfo && (
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    {activeVehicleInfo.modelSeries} · {activeVehicleInfo.engineType}
+                  </p>
+                )}
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Modul Terkait</label>
+                <select
+                  value={targetModule}
+                  onChange={(e) => setTargetModule(e.target.value as ContentModuleKey)}
+                  className="w-full border border-slate-300 rounded-md px-3 py-2 bg-white"
+                >
+                  {(Object.keys(CONTRIBUTION_MODULE_LABELS) as ContentModuleKey[]).map((key) => (
+                    <option key={key} value={key}>
+                      {CONTRIBUTION_MODULE_LABELS[key]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Kode / Part No.</label>
+                  <input
+                    type="text"
+                    value={targetCode}
+                    onChange={(e) => setTargetCode(e.target.value)}
+                    placeholder="2418932"
+                    className="w-full border border-slate-300 rounded-md px-2.5 py-2 font-mono"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block font-semibold text-slate-700 mb-1">Judul / Subjek</label>
+                  <input
+                    type="text"
+                    required
+                    value={targetTitle}
+                    onChange={(e) => setTargetTitle(e.target.value)}
+                    placeholder="Contoh: Penggantian Gasket Exhaust"
+                    className="w-full border border-slate-300 rounded-md px-3 py-2"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Informasi / Catatan Teknis Lapangan
+                </label>
+                <textarea
+                  required
+                  rows={4}
+                  value={note}
+                  onChange={(e) => setNote(e.target.value)}
+                  placeholder="Tambahkan temuan perbaikan, part number yang diganti, atau riwayat pengerjaan unit..."
+                  className="w-full border border-slate-300 rounded-md px-3 py-2"
+                />
+              </div>
+
+              <RelatedPartNumbersInput
+                valueText={relatedPartsText}
+                onChangeText={setRelatedPartsText}
+                availableParts={availableParts}
+                label="Hyperlink Part Number ke Partbook"
+              />
+
+              <TechnicalImagePickerInput
+                imageUrl={imageUrl}
+                imageCaption={imageCaption}
+                onChangeImageUrl={setImageUrl}
+                onChangeImageCaption={setImageCaption}
+                label="Foto Part / Lokasi di Lapangan (Opsional)"
+                allowPresets={false}
+              />
+
+              <button
+                type="submit"
+                disabled={submitting}
+                className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 bg-[#041E42] hover:bg-[#0A2D5E] disabled:opacity-60 text-white font-semibold rounded-lg transition-colors cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>{submitting ? 'Menyimpan...' : 'Tambahkan ke Catatan VIN Ini'}</span>
+              </button>
+            </form>
+          )}
+
+          <div
+            className={`${
+              canContribute ? 'xl:col-span-8' : 'xl:col-span-12'
+            } bg-white border border-slate-200 rounded-xl overflow-hidden`}
+          >
+            <div className="px-5 py-4 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-mono font-bold text-[#D6001C]">
+                  VIN: {selectedVin}
+                  {activeVehicleInfo ? ` · ${activeVehicleInfo.modelSeries}` : ''}
+                </div>
+                <h3 className="text-base font-bold text-slate-900 mt-0.5">
+                  Informasi &amp; Catatan Lapangan ({filtered.length})
+                </h3>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-200/70 rounded-lg text-xs">
+                {(['ALL', 'open', 'reviewed', 'resolved'] as const).map((st) => (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => setStatusFilter(st)}
+                    className={`px-2.5 py-1 rounded-md font-semibold transition-colors cursor-pointer ${
+                      statusFilter === st ? 'bg-white text-[#041E42] shadow-sm' : 'text-slate-600'
+                    }`}
+                  >
+                    {st === 'ALL'
+                      ? 'Semua'
+                      : st === 'open'
+                      ? 'Open'
+                      : st === 'reviewed'
+                      ? 'Ditinjau'
+                      : 'Selesai'}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {filtered.length === 0 ? (
+              <div className="p-10 text-center">
+                <MessageSquarePlus className="w-10 h-10 text-slate-300 mx-auto" />
+                <p className="mt-3 text-sm font-semibold text-slate-700">
+                  Belum ada catatan informasi pada VIN {selectedVin}.
+                </p>
+                <p className="mt-1 text-xs text-slate-500">
+                  {canContribute
+                    ? 'Gunakan formulir di sebelah kiri untuk menambahkan informasi atau catatan lapangan untuk VIN ini.'
+                    : 'Belum ada informasi tercatat untuk VIN ini.'}
+                </p>
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {filtered.map((item) => {
+                  const isOwner = item.authorUid === currentUid;
+                  const canModify = isEditor || (isOwner && item.status === 'open');
+                  const canRemove = isEditor || isOwner;
+
+                  return (
+                    <div key={item.id} className="p-5 hover:bg-slate-50/60 transition-colors">
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                            <span className="font-semibold text-[#041E42]">
+                              {CONTRIBUTION_MODULE_LABELS[item.targetModule]}
+                            </span>
+                            {item.targetCode && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="font-mono font-semibold text-[#D6001C]">
+                                  <PartLinkedText
+                                    text={item.targetCode}
+                                    partIndex={partCatalogIndex}
+                                    onNavigateToPart={onNavigateToPart}
+                                  />
+                                </span>
+                              </>
+                            )}
+                            <span aria-hidden="true">·</span>
+                            <span
+                              className={`font-semibold ${
+                                item.status === 'resolved'
+                                  ? 'text-emerald-700'
+                                  : item.status === 'reviewed'
+                                  ? 'text-amber-700'
+                                  : 'text-slate-700'
+                              }`}
+                            >
+                              {item.status === 'resolved'
+                                ? 'Selesai'
+                                : item.status === 'reviewed'
+                                ? 'Sedang Ditinjau'
+                                : 'Open'}
+                            </span>
+                          </div>
+                          <h4 className="mt-1 text-sm font-bold text-slate-900">
+                            {item.targetTitle}
+                          </h4>
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          {canModify && (
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(item)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 border border-slate-300 bg-white rounded text-xs font-semibold hover:bg-slate-100 cursor-pointer"
+                            >
+                              <Edit3 className="w-3 h-3" />
+                              <span>Edit</span>
+                            </button>
+                          )}
+                          {canRemove &&
+                            (confirmDeleteId === item.id ? (
+                              <div className="flex items-center gap-1 text-xs">
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    await onDelete(item.id);
+                                    setConfirmDeleteId(null);
+                                  }}
+                                  className="px-2 py-1 bg-red-600 text-white rounded font-semibold cursor-pointer"
+                                >
+                                  Hapus
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(null)}
+                                  className="px-2 py-1 border border-slate-300 rounded font-semibold cursor-pointer"
+                                >
+                                  Batal
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(item.id)}
+                                title="Hapus Catatan"
+                                className="p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            ))}
+                        </div>
+                      </div>
+
+                      <div className="mt-2 flex flex-col md:flex-row gap-4 items-start">
+                        <div className="flex-1 min-w-0">
+                          <p className="text-xs sm:text-sm text-slate-700 leading-relaxed whitespace-pre-line">
+                            <PartLinkedText
+                              text={item.note}
+                              partIndex={partCatalogIndex}
+                              onNavigateToPart={onNavigateToPart}
+                            />
+                          </p>
+                          <p className="mt-2 text-[11px] text-slate-500">
+                            Oleh <span className="font-semibold text-slate-700">{item.authorName}</span> (
+                            <span className="font-mono">{item.authorEmail}</span>)
+                          </p>
+                        </div>
+
+                        {item.imageUrl && (
+                          <TechnicalImageAttachment
+                            imageUrl={item.imageUrl}
+                            imageCaption={item.imageCaption}
+                            title={item.targetTitle}
+                          />
+                        )}
+                      </div>
+
+                      <RelatedPartNumbersBar
+                        partNumbers={item.relatedPartNumbers}
+                        extraTextToScan={item.targetCode}
+                        partIndex={partCatalogIndex}
+                        onNavigateToPart={onNavigateToPart}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {editingItem && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl max-w-lg w-full p-6 max-h-[90vh] overflow-y-auto">
+            <h3 className="text-base font-bold text-slate-900">Edit Informasi Catatan VIN</h3>
+            <p className="text-xs font-mono text-[#D6001C] mt-0.5">
+              VIN: {editingItem.vin || selectedVin}
+            </p>
+            <form onSubmit={handleSaveEdit} className="mt-4 space-y-3 text-xs">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Modul Terkait</label>
+                  <select
+                    value={editModule}
+                    onChange={(e) => setEditModule(e.target.value as ContentModuleKey)}
+                    className="w-full border border-slate-300 rounded-md px-2.5 py-2 bg-white"
+                  >
+                    {(Object.keys(CONTRIBUTION_MODULE_LABELS) as ContentModuleKey[]).map((key) => (
+                      <option key={key} value={key}>
+                        {CONTRIBUTION_MODULE_LABELS[key]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Kode / Part No.</label>
+                  <input
+                    value={editCode}
+                    onChange={(e) => setEditCode(e.target.value)}
+                    className="w-full border border-slate-300 rounded-md px-2.5 py-2 font-mono"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Judul / Subjek</label>
+                <input
+                  required
+                  value={editTitle}
+                  onChange={(e) => setEditTitle(e.target.value)}
+                  className="w-full border border-slate-300 rounded-md px-3 py-2"
+                />
+              </div>
+              {isEditor && (
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Status Peninjauan</label>
+                  <select
+                    value={editStatus}
+                    onChange={(e) =>
+                      setEditStatus(e.target.value as 'open' | 'reviewed' | 'resolved')
+                    }
+                    className="w-full border border-slate-300 rounded-md px-3 py-2 bg-white font-semibold"
+                  >
+                    <option value="open">Open</option>
+                    <option value="reviewed">Ditinjau</option>
+                    <option value="resolved">Selesai / Diterapkan</option>
+                  </select>
+                </div>
+              )}
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Isi Catatan</label>
+                <textarea
+                  required
+                  rows={4}
+                  value={editNote}
+                  onChange={(e) => setEditNote(e.target.value)}
+                  className="w-full border border-slate-300 rounded-md px-3 py-2"
+                />
+              </div>
+
+              <RelatedPartNumbersInput
+                valueText={editRelatedPartsText}
+                onChangeText={setEditRelatedPartsText}
+                availableParts={availableParts}
+                label="Hyperlink Part Number ke Partbook"
+              />
+
+              <TechnicalImagePickerInput
+                imageUrl={editImageUrl}
+                imageCaption={editImageCaption}
+                onChangeImageUrl={setEditImageUrl}
+                onChangeImageCaption={setEditImageCaption}
+                label="Foto Part / Lokasi di Lapangan (Opsional)"
+                allowPresets={false}
+              />
+
+              <div className="pt-3 border-t border-slate-100 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingItem(null)}
+                  className="px-4 py-2 border border-slate-300 rounded-md font-semibold cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingEdit}
+                  className="px-4 py-2 bg-[#041E42] text-white rounded-md font-semibold cursor-pointer"
+                >
+                  {savingEdit ? 'Menyimpan...' : 'Simpan Perubahan'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+

@@ -1,0 +1,6 @@
+{
+  "name": "MultiWeb Fleet Portal",
+  "description": "Portal informasi teknis bengkel, katalog suku cadang, manual servis, dan diagnostik berbasis struktur Multi Web dengan kontrol akses Editor & Viewer real-time.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

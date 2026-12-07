@@ -1,0 +1,321 @@
+{
+  "entities": {
+    "AccessGrant": {
+      "title": "AccessGrant",
+      "description": "Authorized RBAC user record managed by an Editor, storing role and granular module/action permissions.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Lowercase email address of the authorized user.",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Full name or workshop technician label.",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "department": {
+          "type": "string",
+          "description": "Workshop division or fleet department.",
+          "maxLength": 80
+        },
+        "role": {
+          "type": "string",
+          "enum": ["editor", "viewer_contributor", "viewer_read_only", "viewer"],
+          "description": "Assigned RBAC role."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "suspended"],
+          "description": "Access status; suspended users are immediately blocked."
+        },
+        "permissions": {
+          "type": "object",
+          "description": "Granular RBAC permissions map (allowedModules, canUsePickList, canContributeNotes, canPrintExport)."
+        },
+        "authProvisioned": {
+          "type": "boolean",
+          "description": "Whether a Firebase Auth email/password credential was provisioned by the Editor."
+        },
+        "notes": {
+          "type": "string",
+          "description": "Administrative notes about this account.",
+          "maxLength": 300
+        },
+        "grantedByEmail": {
+          "type": "string",
+          "format": "email",
+          "description": "Email of the Editor who created the grant.",
+          "maxLength": 120
+        },
+        "adminEmails": {
+          "type": "array",
+          "description": "Bounded list (max 10) of active Editor emails allowed to list this record."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["email", "displayName", "role", "status", "permissions", "grantedByEmail", "adminEmails", "createdAt", "updatedAt"]
+    },
+    "ViewerContribution": {
+      "title": "ViewerContribution",
+      "description": "Workshop field notes or revision feedback submitted by viewer_contributor or editor accounts.",
+      "type": "object",
+      "properties": {
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorEmail": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 120
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "vehicleId": {
+          "type": "string",
+          "description": "Linked vehicle model ID from PortalMeta.",
+          "maxLength": 64
+        },
+        "vin": {
+          "type": "string",
+          "description": "Vehicle Identification Number / Chassis code associated with this field note.",
+          "maxLength": 64
+        },
+        "targetModule": {
+          "type": "string",
+          "enum": ["parts", "manuals", "maintenance", "wiring", "fault_codes", "bulletins", "flat_rates"]
+        },
+        "targetCode": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "targetTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "note": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "relatedPartNumbers": {
+          "type": "array",
+          "description": "Optional list (max 20) of related spare part numbers for direct Partbook hyperlinking."
+        },
+        "imageUrl": {
+          "type": "string",
+          "description": "Optional compressed image data URL or external photo URL showing part or location.",
+          "maxLength": 150000
+        },
+        "imageCaption": {
+          "type": "string",
+          "description": "Optional caption describing the attached part or location image.",
+          "maxLength": 200
+        },
+        "status": {
+          "type": "string",
+          "enum": ["open", "reviewed", "resolved"]
+        },
+        "adminEmails": {
+          "type": "array",
+          "description": "Bounded list (max 10) of active Editor emails."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["authorUid", "authorEmail", "authorName", "targetModule", "targetTitle", "note", "status", "adminEmails", "createdAt", "updatedAt"]
+    },
+    "PortalMeta": {
+      "title": "PortalMeta",
+      "description": "Global MultiWeb portal configuration, editable fleet vehicle models, and automated Google Drive backup status.",
+      "type": "object",
+      "properties": {
+        "portalTitle": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "subtitle": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "vehicles": {
+          "type": "array",
+          "description": "Editable list of Scania-style vehicle chassis and series contexts (max 100)."
+        },
+        "autoBackupEnabled": {
+          "type": "boolean"
+        },
+        "backupFrequencyHours": {
+          "type": "number"
+        },
+        "lastBackupAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "lastBackupDriveFileId": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "lastBackupFileName": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "lastBackupBy": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "adminEmails": {
+          "type": "array",
+          "description": "Bounded list (max 10) of active Editor emails."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "portalTitle",
+        "subtitle",
+        "vehicles",
+        "autoBackupEnabled",
+        "backupFrequencyHours",
+        "lastBackupAt",
+        "lastBackupDriveFileId",
+        "lastBackupFileName",
+        "lastBackupBy",
+        "updatedBy",
+        "adminEmails",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PortalSection": {
+      "title": "PortalSection",
+      "description": "Real-time synchronized MultiWeb module section document.",
+      "type": "object",
+      "properties": {
+        "sectionType": {
+          "type": "string",
+          "enum": ["parts", "manuals", "maintenance", "wiring", "fault_codes", "bulletins", "flat_rates", "backup_history"]
+        },
+        "groupCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16
+        },
+        "groupTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "items": {
+          "type": "array",
+          "description": "Structured items belonging to this section (max 500 per section)."
+        },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "adminEmails": {
+          "type": "array",
+          "description": "Bounded list (max 10) of active Editor emails."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["sectionType", "groupCode", "groupTitle", "items", "updatedBy", "adminEmails", "createdAt", "updatedAt"]
+    },
+    "PickList": {
+      "title": "PickList",
+      "description": "User-scoped workshop spare parts pick list / order sheet.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerEmail": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 120
+        },
+        "items": {
+          "type": "array",
+          "description": "Selected spare part lines (max 200)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerUid", "ownerEmail", "items", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/accessGrants/{grantId}": {
+      "schema": { "$ref": "#/entities/AccessGrant" },
+      "description": "Editor-managed RBAC roles and permissions keyed by sanitized lowercase email."
+    },
+    "/viewerContributions/{contributionId}": {
+      "schema": { "$ref": "#/entities/ViewerContribution" },
+      "description": "Workshop field notes and annotations submitted by viewer_contributor accounts."
+    },
+    "/portalMeta/{metaId}": {
+      "schema": { "$ref": "#/entities/PortalMeta" },
+      "description": "Portal branding, vehicle series registry, and automated Google Drive backup configuration."
+    },
+    "/portalSections/{sectionId}": {
+      "schema": { "$ref": "#/entities/PortalSection" },
+      "description": "Module and Scania Main Group content sections synced in real time to authorized Viewers."
+    },
+    "/pickLists/{userId}": {
+      "schema": { "$ref": "#/entities/PickList" },
+      "description": "Per-user spare parts pick list / order sheet."
+    }
+  }
+}
