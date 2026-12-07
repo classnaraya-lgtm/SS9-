@@ -41,7 +41,6 @@ import {
 } from './utils/partCatalogLookup';
 import {
   ROOT_ADMIN_EMAIL,
-  auth,
   getDriveAccessToken,
   provisionViewerEmailPasswordAccount,
   reloadCurrentUser,
@@ -57,6 +56,7 @@ import {
   downloadLocalJsonBackup,
   formatBackupByteSize,
   readBackupFileToSnapshot,
+  restoreLatestPortalBackupFromDrive,
   uploadPortalBackupToDrive,
 } from './services/driveBackup';
 import {
@@ -847,16 +847,26 @@ function MainPortal() {
   }, []);
 
   const executeDriveBackup = useCallback(async () => {
-    const token = getDriveAccessToken();
-    if (!token) {
-      setBackupMessage(
-        'Token Google Drive belum aktif. Klik "Hubungkan Google Drive" terlebih dahulu saat online.'
-      );
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setBackupMessage('Perangkat sedang offline. Sambungkan ke internet untuk mengunggah backup ke Google Drive.');
       return;
     }
 
     setBackingUp(true);
     try {
+      let token = getDriveAccessToken();
+      if (!token) {
+        const res = await signInWithGoogleOAuth();
+        token = res.accessToken;
+        setHasDriveToken(Boolean(token));
+      }
+      if (!token) {
+        setBackupMessage(
+          'Izin akses Google Drive belum diberikan. Klik "Hubungkan Google Drive" dan centang izin Drive saat login Google.'
+        );
+        return;
+      }
+
       const snapshot = await exportLocalSnapshotPayload();
       const totalRecords =
         (snapshot.meta?.vehicles?.length || 0) +
@@ -869,13 +879,13 @@ function MainPortal() {
         accessToken: token,
         payload: snapshot,
         triggerType: 'manual',
-        triggeredBy: DEFAULT_LOCAL_IPAD_EMAIL,
+        triggeredBy: userEmail,
         totalRecords,
       });
 
       await appendLocalBackupRecord(record);
       setBackupMessage(
-        `Backup lokal iPad berhasil diunggah ke Google Drive (${record.fileName}).`
+        `Backup penuh berhasil diunggah ke Google Drive (${record.fileName}).`
       );
     } catch (err) {
       setBackupMessage(
@@ -884,7 +894,7 @@ function MainPortal() {
     } finally {
       setBackingUp(false);
     }
-  }, [appendLocalBackupRecord]);
+  }, [appendLocalBackupRecord, userEmail]);
 
   const handleReconnectDriveOAuth = async () => {
     try {
@@ -952,41 +962,34 @@ function MainPortal() {
     }
   };
 
-  const handleManualImportFromFirestoreOnce = async () => {
+  const handleRestoreFromDrive = async () => {
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      setBackupMessage('Perangkat sedang offline. Sambungkan ke internet untuk mengimpor dari Firestore.');
+      setBackupMessage('Perangkat sedang offline. Sambungkan ke internet untuk memulihkan backup dari Google Drive.');
       return;
     }
     setImportingFromServer(true);
-    setBackupMessage('Menghubungkan ke Firestore untuk memulihkan data ke iPad...');
+    setBackupMessage('Menghubungkan ke Google Drive untuk memulihkan backup terbaru...');
     try {
-      if (!auth.currentUser) {
+      let token = getDriveAccessToken();
+      if (!token) {
         const res = await signInWithGoogleOAuth();
-        setHasDriveToken(Boolean(res.accessToken));
+        token = res.accessToken;
+        setHasDriveToken(Boolean(token));
       }
-      let snapshot;
-      try {
-        snapshot = await pullPortalSnapshotFromServer({ isEditor: effectiveRole === 'editor' });
-      } catch {
-        const res = await signInWithGoogleOAuth();
-        setHasDriveToken(Boolean(res.accessToken));
-        snapshot = await pullPortalSnapshotFromServer({ isEditor: effectiveRole === 'editor' });
-      }
-
-      const { meta, sections: fetchedSections, contributions: fetchedContribs } = snapshot;
-      if (!meta && Object.keys(fetchedSections).length === 0 && fetchedContribs.length === 0) {
+      if (!token) {
         setBackupMessage(
-          'Tidak ditemukan data tersimpan di server Firestore untuk akun ini. Jika Anda punya cadangan JSON, gunakan Pemulihan File JSON.'
+          'Izin akses Google Drive belum diberikan. Pilih akun Google Editor dan izinkan akses Google Drive.'
         );
         return;
       }
 
+      const { file, snapshot } = await restoreLatestPortalBackupFromDrive(token);
       const fallbackMeta =
         portalMetaRef.current || createInitialPortalMeta(userEmail);
       await restoreLocalSnapshotBatch({
-        meta,
-        sections: fetchedSections,
-        contributions: fetchedContribs.length > 0 ? fetchedContribs : undefined,
+        meta: snapshot.meta as Partial<PortalMeta> | null | undefined,
+        sections: snapshot.sections as Record<string, PortalSection<unknown>>,
+        contributions: snapshot.contributions as ViewerContribution[] | undefined,
         fallbackMeta,
       });
       await migrateAllStoredImagesToVector({ includeAssetPresets: false });
@@ -995,14 +998,14 @@ function MainPortal() {
         setActiveSection(await loadLocalSectionById(activeSectionIdRef.current));
       }
       setBackupMessage(
-        `Pemulihan dari Firestore selesai (${Object.keys(fetchedSections).length} grup tersimpan offline di iPad).`
+        `Pemulihan dari Google Drive selesai ("${file.name}" · ${Object.keys(snapshot.sections).length} grup tersimpan offline).`
       );
       setSyncStatusMessage(
-        `Pemulihan dari Firestore selesai (${Object.keys(fetchedSections).length} grup tersimpan di iPad).`
+        `Pemulihan dari Google Drive selesai (${Object.keys(snapshot.sections).length} grup tersimpan di perangkat).`
       );
     } catch (err) {
       setBackupMessage(
-        err instanceof Error ? err.message : 'Gagal mengimpor data dari server Firestore.'
+        err instanceof Error ? err.message : 'Gagal memulihkan data dari Google Drive.'
       );
     } finally {
       setImportingFromServer(false);
@@ -1366,10 +1369,10 @@ function MainPortal() {
           restoringFile={restoringBackupFile}
           recoveryMessage={
             localDbLoadError
-              ? 'Penyimpanan lokal iPad gagal diakses/sedang sibuk. Coba muat ulang halaman atau pulihkan dari Firestore / file buku iPad.'
+              ? 'Penyimpanan lokal perangkat gagal diakses/sedang sibuk. Coba muat ulang halaman atau pulihkan dari Google Drive / file buku.'
               : backupMessage
           }
-          onRestoreFromFirestore={handleManualImportFromFirestoreOnce}
+          onRestoreFromDrive={effectiveRole === 'editor' ? handleRestoreFromDrive : undefined}
           onRestoreFromJsonFile={handleRestoreFromJsonFile}
         />
         <OfflineIndicator />
@@ -1499,7 +1502,7 @@ function MainPortal() {
           <span>
             {localDbLoadError
               ? 'Penyimpanan lokal iPad sedang sibuk. Muat ulang penyimpanan atau pulihkan data Anda:'
-              : 'Menampilkan data contoh bawaan. Pulihkan data lama Anda dari Firestore atau file JSON backup:'}
+              : 'Menampilkan data contoh bawaan. Pulihkan data Anda dari Google Drive atau file buku cadangan:'}
           </span>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             {localDbLoadError && (
@@ -1511,14 +1514,16 @@ function MainPortal() {
                 Muat Ulang Penyimpanan
               </button>
             )}
-            <button
-              type="button"
-              disabled={importingFromServer}
-              onClick={() => void handleManualImportFromFirestoreOnce()}
-              className="px-2.5 py-1 rounded bg-[#041E42] hover:bg-[#0A2D5E] disabled:opacity-60 text-white font-semibold cursor-pointer"
-            >
-              {importingFromServer ? 'Memulihkan...' : 'Pulihkan dari Firestore'}
-            </button>
+            {effectiveRole === 'editor' && (
+              <button
+                type="button"
+                disabled={importingFromServer}
+                onClick={() => void handleRestoreFromDrive()}
+                className="px-2.5 py-1 rounded bg-[#041E42] hover:bg-[#0A2D5E] disabled:opacity-60 text-white font-semibold cursor-pointer"
+              >
+                {importingFromServer ? 'Memulihkan dari Drive...' : 'Pulihkan dari Google Drive'}
+              </button>
+            )}
             <label className="px-2.5 py-1 rounded bg-white border border-amber-300 hover:bg-amber-100 text-amber-950 font-semibold cursor-pointer">
               <span>{restoringBackupFile ? 'Memuat Buku...' : 'Buka File Buku'}</span>
               <input
@@ -2011,7 +2016,7 @@ function MainPortal() {
                     onRunManualDriveBackup={executeDriveBackup}
                     onDownloadLocalBackup={handleDownloadLocalBackup}
                     onRestoreFromJsonFile={handleRestoreFromJsonFile}
-                    onManualImportFromFirestore={handleManualImportFromFirestoreOnce}
+                    onRestoreFromDrive={handleRestoreFromDrive}
                     onConvertAllImagesToVector={handleConvertAllImagesToVector}
                     vectorizingImages={vectorizingImages}
                     vectorMigrationStatus={vectorMigrationStatus}

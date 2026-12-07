@@ -42,7 +42,7 @@ interface UnitVinGateProps {
   importingFromServer?: boolean;
   restoringFile?: boolean;
   recoveryMessage?: string | null;
-  onRestoreFromFirestore?: () => Promise<void>;
+  onRestoreFromDrive?: () => Promise<void>;
   onRestoreFromJsonFile?: (file: File) => Promise<void>;
 }
 
@@ -62,7 +62,7 @@ export const UnitVinGate: React.FC<UnitVinGateProps> = ({
   importingFromServer = false,
   restoringFile = false,
   recoveryMessage = null,
-  onRestoreFromFirestore,
+  onRestoreFromDrive,
   onRestoreFromJsonFile,
 }) => {
   const [selectedUnitId, setSelectedUnitId] = useState<string>(
@@ -213,10 +213,10 @@ export const UnitVinGate: React.FC<UnitVinGateProps> = ({
               </p>
             </div>
 
-            {!dataLoading && isPlaceholderData && (onRestoreFromFirestore || onRestoreFromJsonFile) && (
+            {!dataLoading && isPlaceholderData && (onRestoreFromDrive || onRestoreFromJsonFile) && (
               <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-950 space-y-2.5">
                 <p className="font-semibold">
-                  Memori pembaca iPad belum memuat buku katalog Anda. Buka file buku (.json.gz / .json) dari memori/Files iPad atau pulihkan dari Firestore:
+                  Memori perangkat belum memuat buku katalog Anda. Buka file buku (.json.gz / .json) dari memori perangkat atau pulihkan dari Google Drive:
                 </p>
                 <div className="flex flex-wrap items-center gap-2">
                   {onRestoreFromJsonFile && (
@@ -238,16 +238,16 @@ export const UnitVinGate: React.FC<UnitVinGateProps> = ({
                       />
                     </label>
                   )}
-                  {onRestoreFromFirestore && (
+                  {onRestoreFromDrive && (
                     <button
                       type="button"
                       disabled={importingFromServer || restoringFile}
-                      onClick={() => void onRestoreFromFirestore()}
+                      onClick={() => void onRestoreFromDrive()}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-white border border-amber-300 hover:bg-amber-100 disabled:opacity-60 text-amber-950 font-semibold cursor-pointer"
                     >
                       <CloudDownload className="w-3.5 h-3.5" />
                       <span>
-                        {importingFromServer ? 'Memulihkan dari Firestore...' : 'Pulihkan dari Firestore'}
+                        {importingFromServer ? 'Memulihkan dari Drive...' : 'Pulihkan dari Google Drive'}
                       </span>
                     </button>
                   )}

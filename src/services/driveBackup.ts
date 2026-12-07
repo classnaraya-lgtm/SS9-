@@ -220,3 +220,79 @@ export async function readBackupFileToSnapshot(file: File): Promise<{
     contributions: Array.isArray(payload.contributions) ? payload.contributions : undefined,
   };
 }
+
+export interface DriveBackupFileEntry {
+  id: string;
+  name: string;
+  modifiedTime?: string;
+  sizeBytes: number;
+  webViewLink?: string;
+}
+
+export async function listPortalBackupsFromDrive(
+  accessToken: string
+): Promise<DriveBackupFileEntry[]> {
+  const folderId = await findOrCreateBackupFolder(accessToken);
+  const query = encodeURIComponent(
+    `'${folderId}' in parents and trashed=false and mimeType!='application/vnd.google-apps.folder'`
+  );
+  const res = await fetch(
+    `https://www.googleapis.com/drive/v3/files?q=${query}&orderBy=modifiedTime desc&pageSize=10&fields=files(id,name,modifiedTime,size,webViewLink)&spaces=drive`,
+    {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    }
+  );
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`Gagal membaca daftar backup Google Drive (${res.status}): ${errText}`);
+  }
+  const json = (await res.json()) as {
+    files?: Array<{
+      id: string;
+      name: string;
+      modifiedTime?: string;
+      size?: string;
+      webViewLink?: string;
+    }>;
+  };
+  return (json.files || []).map((f) => ({
+    id: f.id,
+    name: f.name,
+    modifiedTime: f.modifiedTime,
+    sizeBytes: Number(f.size || 0),
+    webViewLink: f.webViewLink,
+  }));
+}
+
+export async function restoreLatestPortalBackupFromDrive(accessToken: string): Promise<{
+  file: DriveBackupFileEntry;
+  snapshot: {
+    meta?: Record<string, unknown> | null;
+    sections: Record<string, unknown>;
+    contributions?: unknown[];
+  };
+}> {
+  const files = await listPortalBackupsFromDrive(accessToken);
+  if (files.length === 0) {
+    throw new Error(
+      `Belum ada berkas backup di folder Google Drive "${BACKUP_FOLDER_NAME}". Klik "Upload ke Google Drive" terlebih dahulu dari perangkat yang sudah berisi data.`
+    );
+  }
+  const latest = files[0];
+  const dlRes = await fetch(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(latest.id)}?alt=media`,
+    {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    }
+  );
+  if (!dlRes.ok) {
+    const errText = await dlRes.text();
+    throw new Error(`Gagal mengunduh backup "${latest.name}" dari Google Drive (${dlRes.status}): ${errText}`);
+  }
+  const blob = await dlRes.blob();
+  const fileObj = new File([blob], latest.name, {
+    type: blob.type || (latest.name.endsWith('.gz') ? 'application/gzip' : 'application/json'),
+  });
+  const snapshot = await readBackupFileToSnapshot(fileObj);
+  return { file: latest, snapshot };
+}
