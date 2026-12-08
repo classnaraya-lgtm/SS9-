@@ -1,26 +1,44 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  Check,
   CheckCircle2,
-  CloudDownload,
+  ChevronDown,
+  ChevronUp,
   CloudUpload,
+  Copy,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
   HardDrive,
   Plus,
   RefreshCw,
+  Server,
+  Share2,
   Shield,
   Trash2,
   Truck,
-  Upload,
   Users,
+  Wifi,
   WifiOff,
+  X,
 } from 'lucide-react';
 import { IMG_HERO_TRUCK } from '../data/scaniaStructure';
 import { ROOT_ADMIN_EMAIL } from '../firebase';
 import {
+  MAC_MINI_NODE_SERVER_SCRIPT,
+  formatBackupByteSize,
+  testMacMiniServerConnection,
+} from '../services/driveBackup';
+import {
   ALL_CONTENT_MODULES,
   getDefaultPermissionsForRole,
 } from '../services/portalService';
+import {
+  LocalPortalStorageStats,
+  getLocalPortalStorageStats,
+} from '../services/localPortalStore';
+import { WifiHostSessionState } from '../services/wifiShareService';
 import {
   AccessGrant,
   AccountStatus,
@@ -50,16 +68,21 @@ interface EditorControlCenterProps {
   accessGrants: AccessGrant[];
   hasDriveToken: boolean;
   backingUp: boolean;
-  importingFromServer?: boolean;
   backupMessage: string | null;
+  pendingShareFile?: File | null;
+  wifiShareState?: WifiHostSessionState | null;
   onReconnectDriveOAuth: () => Promise<void>;
   onRunManualDriveBackup: () => Promise<void>;
   onDownloadLocalBackup: () => Promise<void>;
-  onRestoreFromJsonFile: (file: File) => Promise<void>;
-  onRestoreFromDrive?: () => Promise<void>;
-  onConvertAllImagesToVector?: (includePresets: boolean) => Promise<void>;
-  vectorizingImages?: boolean;
-  vectorMigrationStatus?: string | null;
+  onShareLocalBackup: () => Promise<void>;
+  onRetryPendingShare?: () => Promise<void>;
+  onStartWifiShare: () => Promise<void>;
+  onStopWifiShare: () => Promise<void>;
+  onSaveMacMiniConfig: (params: {
+    macMiniServerUrl: string;
+    macMiniServerLabel: string;
+    macMiniAccessToken: string;
+  }) => Promise<void>;
   onSavePortalConfig: (params: {
     portalTitle: string;
     subtitle: string;
@@ -86,21 +109,66 @@ export const EditorControlCenter: React.FC<EditorControlCenterProps> = ({
   accessGrants,
   hasDriveToken,
   backingUp,
-  importingFromServer = false,
   backupMessage,
+  pendingShareFile = null,
+  wifiShareState = null,
   onReconnectDriveOAuth,
   onRunManualDriveBackup,
   onDownloadLocalBackup,
-  onRestoreFromJsonFile,
-  onRestoreFromDrive,
-  onConvertAllImagesToVector,
-  vectorizingImages = false,
-  vectorMigrationStatus = null,
+  onShareLocalBackup,
+  onRetryPendingShare,
+  onStartWifiShare,
+  onStopWifiShare,
+  onSaveMacMiniConfig,
   onSavePortalConfig,
   onUpsertAccessGrant,
   onRemoveAccessGrant,
 }) => {
   const [tab, setTab] = useState<'backup' | 'fleet' | 'users'>('backup');
+  const [storageStats, setStorageStats] = useState<LocalPortalStorageStats | null>(null);
+  const [loadingStorageStats, setLoadingStorageStats] = useState(false);
+
+  const refreshStorageStats = async () => {
+    setLoadingStorageStats(true);
+    try {
+      const stats = await getLocalPortalStorageStats();
+      setStorageStats(stats);
+    } finally {
+      setLoadingStorageStats(false);
+    }
+  };
+
+  useEffect(() => {
+    if (tab === 'backup') {
+      void refreshStorageStats();
+    }
+  }, [tab, backupHistory.length, portalMeta.vehicles.length]);
+
+  // Mac Mini Server Form State
+  const [macMiniUrl, setMacMiniUrl] = useState(portalMeta.macMiniServerUrl || '');
+  const [macMiniLabel, setMacMiniLabel] = useState(
+    portalMeta.macMiniServerLabel || 'Server Mac Mini Bengkel'
+  );
+  const [macMiniToken, setMacMiniToken] = useState(portalMeta.macMiniAccessToken || '');
+  const [showMacMiniToken, setShowMacMiniToken] = useState(false);
+  const [savingMacMini, setSavingMacMini] = useState(false);
+  const [testingMacMini, setTestingMacMini] = useState(false);
+  const [macMiniFeedback, setMacMiniFeedback] = useState<{
+    type: 'ok' | 'err';
+    msg: string;
+  } | null>(null);
+  const [showMacMiniGuide, setShowMacMiniGuide] = useState(false);
+  const [copiedMacMiniScript, setCopiedMacMiniScript] = useState(false);
+
+  useEffect(() => {
+    setMacMiniUrl(portalMeta.macMiniServerUrl || '');
+    setMacMiniLabel(portalMeta.macMiniServerLabel || 'Server Mac Mini Bengkel');
+    setMacMiniToken(portalMeta.macMiniAccessToken || '');
+  }, [
+    portalMeta.macMiniServerUrl,
+    portalMeta.macMiniServerLabel,
+    portalMeta.macMiniAccessToken,
+  ]);
 
   // Portal & Vehicle Form
   const [titleDraft, setTitleDraft] = useState(portalMeta.portalTitle);
@@ -116,8 +184,6 @@ export const EditorControlCenter: React.FC<EditorControlCenterProps> = ({
   const [vehCab, setVehCab] = useState('');
   const [vehAxle, setVehAxle] = useState('');
   const [vehNotes, setVehNotes] = useState('');
-
-  const [restoring, setRestoring] = useState(false);
 
   // User RBAC Form State
   const [editingGrantEmail, setEditingGrantEmail] = useState<string | null>(null);
@@ -196,6 +262,64 @@ export const EditorControlCenter: React.FC<EditorControlCenterProps> = ({
     }
   };
 
+  const handleSaveMacMiniServer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingMacMini(true);
+    setMacMiniFeedback(null);
+    try {
+      await onSaveMacMiniConfig({
+        macMiniServerUrl: macMiniUrl.trim(),
+        macMiniServerLabel: macMiniLabel.trim() || 'Server Mac Mini Bengkel',
+        macMiniAccessToken: macMiniToken.trim(),
+      });
+      setMacMiniFeedback({
+        type: 'ok',
+        msg: macMiniUrl.trim()
+          ? 'Pengaturan Server Mac mini tersimpan & otomatis dibagikan ke seluruh akun Viewer saat online.'
+          : 'URL Server Mac mini dikosongkan.',
+      });
+    } catch (err) {
+      setMacMiniFeedback({
+        type: 'err',
+        msg: err instanceof Error ? err.message : 'Gagal menyimpan pengaturan Server Mac mini.',
+      });
+    } finally {
+      setSavingMacMini(false);
+    }
+  };
+
+  const handleTestMacMini = async () => {
+    setTestingMacMini(true);
+    setMacMiniFeedback(null);
+    try {
+      const res = await testMacMiniServerConnection({
+        url: macMiniUrl,
+        accessToken: macMiniToken,
+      });
+      setMacMiniFeedback({
+        type: res.ok ? 'ok' : 'err',
+        msg: res.message,
+      });
+    } catch (err) {
+      setMacMiniFeedback({
+        type: 'err',
+        msg: err instanceof Error ? err.message : 'Gagal menguji koneksi server.',
+      });
+    } finally {
+      setTestingMacMini(false);
+    }
+  };
+
+  const handleCopyMacMiniScript = async () => {
+    try {
+      await navigator.clipboard.writeText(MAC_MINI_NODE_SERVER_SCRIPT);
+      setCopiedMacMiniScript(true);
+      window.setTimeout(() => setCopiedMacMiniScript(false), 2500);
+    } catch {
+      setCopiedMacMiniScript(false);
+    }
+  };
+
   const handleSaveBranding = async (e: React.FormEvent) => {
     e.preventDefault();
     setSavingConfig(true);
@@ -263,26 +387,6 @@ export const EditorControlCenter: React.FC<EditorControlCenterProps> = ({
     });
   };
 
-  const handleRestoreFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (
-      !window.confirm(
-        `Pulihkan seluruh katalog, manual, kendaraan, dan data modul dari "${file.name}" ke penyimpanan lokal iPad?`
-      )
-    ) {
-      e.target.value = '';
-      return;
-    }
-    setRestoring(true);
-    try {
-      await onRestoreFromJsonFile(file);
-    } finally {
-      setRestoring(false);
-      e.target.value = '';
-    }
-  };
-
   return (
     <div className="space-y-5">
       {/* Header & Tabs */}
@@ -292,7 +396,7 @@ export const EditorControlCenter: React.FC<EditorControlCenterProps> = ({
             Penyimpanan Utama Offline iPad · {currentUserEmail}
           </p>
           <h2 className="mt-0.5 text-lg sm:text-xl font-bold text-slate-900">
-            Backup Lokal iPad, Armada &amp; Pengaturan Portal
+            Backup Lokal iPad, Share Wi-Fi / AirDrop &amp; Pengaturan Portal
           </h2>
         </div>
 
@@ -305,7 +409,7 @@ export const EditorControlCenter: React.FC<EditorControlCenterProps> = ({
             }`}
           >
             <HardDrive className="w-3.5 h-3.5" />
-            <span>Backup &amp; Pulihkan JSON</span>
+            <span>Export, Share &amp; Server</span>
           </button>
           <button
             type="button"
@@ -330,7 +434,7 @@ export const EditorControlCenter: React.FC<EditorControlCenterProps> = ({
         </div>
       </div>
 
-      {/* TAB 1: LOCAL IPAD BACKUP, JSON EXPORT/RESTORE & OPTIONAL ONE-TIME MIGRATION */}
+      {/* TAB 1: LOCAL IPAD BACKUP, AIRDROP/WIFI SHARE & MAC MINI SERVER PREP */}
       {tab === 'backup' && (
         <div className="space-y-5">
           <div className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-5">
@@ -341,12 +445,20 @@ export const EditorControlCenter: React.FC<EditorControlCenterProps> = ({
                   <span>Mode Offline iPad Penuh (0 Kuota Firestore)</span>
                 </div>
                 <h3 className="text-base font-bold text-slate-900">
-                  Backup &amp; Restore File JSON Penyimpanan iPad
+                  Export File, Share via AirDrop / Wi-Fi &amp; Backup Google Drive
                 </h3>
                 <p className="mt-1 text-xs text-slate-600 max-w-2xl leading-relaxed">
-                  Seluruh katalog part, diagram SVG, manual, maintenance, wiring, kode DTC, armada, pick list, dan catatan lapangan tersimpan langsung di memori lokal iPad (IndexedDB). Unduh berkas JSON secara berkala ke app File iPad / iCloud Drive sebagai arsip cadangan.
+                  Seluruh katalog part, diagram SVG, manual, maintenance, wiring, kode DTC, armada, dan catatan tersimpan di memori perangkat. Bagikan langsung ke iPad Viewer lewat <strong>AirDrop</strong> atau <strong>Wi-Fi Bengkel (Kode 6-Digit)</strong>. Untuk mengimpor kembali, buka halaman <strong>Pilih Jenis Unit</strong>.
                 </p>
               </div>
+              {portalMeta.lastBackupAt && (
+                <div className="text-right text-[11px] text-slate-500">
+                  <span className="block font-medium text-slate-700">Backup Terakhir</span>
+                  <span className="font-mono tabular-nums">
+                    {new Date(portalMeta.lastBackupAt).toLocaleString('id-ID')}
+                  </span>
+                </div>
+              )}
             </div>
 
             {backupMessage && (
@@ -355,131 +467,408 @@ export const EditorControlCenter: React.FC<EditorControlCenterProps> = ({
               </div>
             )}
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
-              <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 flex flex-col justify-between gap-3">
-                <div>
-                  <p className="text-slate-500 font-medium">1. Simpan File Buku ke Memori iPad</p>
-                  <p className="mt-1 text-slate-700 leading-relaxed">
-                    Ekspor seluruh isi katalog, gambar SVG, manual &amp; wiring menjadi 1 berkas terkompresi <code className="font-mono">.json.gz</code> hemat ruang di app Files iPad.
-                  </p>
+            {/* Local iPad Memory & Book Footprint Indicator */}
+            <div className="px-4 py-3 rounded-lg bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 min-w-0">
+                <div className="flex items-center gap-2 font-semibold text-slate-800">
+                  <HardDrive className="w-4 h-4 text-[#041E42] shrink-0" />
+                  <span>Memori Lokal iPad</span>
                 </div>
+                {storageStats ? (
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-600 tabular-nums">
+                    <span>
+                      Buku tersimpan:{' '}
+                      <strong className="text-slate-900">
+                        {formatBackupByteSize(storageStats.estimatedBookBytes)}
+                      </strong>
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>
+                      {storageStats.sectionCount} grup · {storageStats.mediaCount} media/diagram
+                    </span>
+                    {storageStats.browserUsageBytes !== null && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>
+                          Total browser iPad:{' '}
+                          <strong className="text-slate-900">
+                            {formatBackupByteSize(storageStats.browserUsageBytes)}
+                          </strong>
+                          {storageStats.browserQuotaBytes
+                            ? ` / ${formatBackupByteSize(storageStats.browserQuotaBytes)}`
+                            : ''}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                ) : (
+                  <span className="text-slate-500">Menghitung pemakaian memori perangkat...</span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2.5">
+                {storageStats?.browserUsageBytes !== null &&
+                  storageStats?.browserQuotaBytes &&
+                  storageStats.browserQuotaBytes > 0 && (
+                    <div
+                      className="w-24 h-2 bg-slate-200 rounded-full overflow-hidden hidden sm:block"
+                      title={`Terpakai ${Math.min(
+                        100,
+                        Math.round(
+                          ((storageStats.browserUsageBytes || 0) /
+                            storageStats.browserQuotaBytes) *
+                            100
+                        )
+                      )}%`}
+                    >
+                      <div
+                        className="h-full bg-[#041E42] transition-all"
+                        style={{
+                          width: `${Math.min(
+                            100,
+                            Math.max(
+                              2,
+                              Math.round(
+                                ((storageStats.browserUsageBytes || 0) /
+                                  storageStats.browserQuotaBytes) *
+                                  100
+                              )
+                            )
+                          )}%`,
+                        }}
+                      />
+                    </div>
+                  )}
                 <button
                   type="button"
-                  disabled={backingUp}
-                  onClick={onDownloadLocalBackup}
-                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-[#041E42] hover:bg-[#0A2D5E] disabled:opacity-60 text-white font-semibold rounded-lg cursor-pointer min-h-[40px]"
+                  disabled={loadingStorageStats}
+                  onClick={() => void refreshStorageStats()}
+                  title="Perbarui hitungan memori iPad"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-white border border-slate-300 hover:bg-slate-100 disabled:opacity-60 text-slate-700 font-semibold cursor-pointer"
                 >
-                  <Download className="w-4 h-4" />
-                  <span>{backingUp ? 'Menyimpan File Buku...' : 'Unduh File Buku (.json.gz)'}</span>
+                  <RefreshCw className={`w-3 h-3 ${loadingStorageStats ? 'animate-spin' : ''}`} />
+                  <span>Cek</span>
                 </button>
-              </div>
-
-              <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 flex flex-col justify-between gap-3">
-                <div>
-                  <p className="text-slate-500 font-medium">2. Buka File Buku dari Memori iPad</p>
-                  <p className="mt-1 text-slate-700 leading-relaxed">
-                    Muat ulang atau pindahkan buku partbook dari berkas <code className="font-mono">.json.gz</code> maupun <code className="font-mono">.json</code> lama langsung ke memori iPad ini.
-                  </p>
-                </div>
-                <label className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-white border border-slate-300 hover:bg-slate-100 rounded-lg font-semibold text-slate-800 cursor-pointer min-h-[40px]">
-                  <Upload className="w-4 h-4" />
-                  <span>{restoring ? 'Memuat Buku...' : 'Pilih File Buku (.json.gz / .json)'}</span>
-                  <input
-                    type="file"
-                    accept=".json,.gz,.json.gz,application/json,application/gzip,application/x-gzip"
-                    onChange={handleRestoreFile}
-                    className="hidden"
-                  />
-                </label>
-              </div>
-
-              <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 flex flex-col justify-between gap-3">
-                <div>
-                  <p className="text-slate-500 font-medium">3. Backup Terakhir</p>
-                  <p className="mt-1.5 font-mono font-bold text-slate-900 tabular-nums">
-                    {portalMeta.lastBackupAt
-                      ? new Date(portalMeta.lastBackupAt).toLocaleString('id-ID')
-                      : 'Belum ada catatan backup'}
-                  </p>
-                  {portalMeta.lastBackupFileName && (
-                    <p className="mt-0.5 font-mono text-[11px] text-slate-500 truncate">
-                      {portalMeta.lastBackupFileName}
-                    </p>
-                  )}
-                </div>
-                <p className="text-[11px] text-slate-500 leading-relaxed">
-                  Gunakan Google Drive di bawah untuk menyimpan dan memulihkan cadangan penuh antar perangkat tanpa batas ukuran.
-                </p>
               </div>
             </div>
 
-            {/* Batch Raster -> Vector SVG Migration */}
-            {onConvertAllImagesToVector && (
-              <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs">
-                <div className="text-slate-600 max-w-xl">
-                  <span className="font-semibold text-slate-800">Konversi Vektor SVG:</span>{' '}
-                  Ubah seluruh gambar impor lama (PNG/JPG/WebP) dan preset di memori iPad menjadi gambar Vektor SVG hemat RAM.
-                  {vectorMigrationStatus && (
-                    <span className="block mt-1 font-medium text-emerald-700">
-                      {vectorMigrationStatus}
-                    </span>
-                  )}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+              {/* 1. Export Offline & AirDrop */}
+              <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 flex flex-col justify-between gap-3">
+                <div>
+                  <p className="text-slate-500 font-medium">1. Export Offline &amp; AirDrop</p>
+                  <p className="mt-1 text-slate-700 leading-relaxed">
+                    Simpan file buku <code className="font-mono">.json.gz</code> ke Files atau langsung kirim ke iPad mekanik lewat <strong>AirDrop</strong> / Share Sheet.
+                  </p>
                 </div>
-                <button
-                  type="button"
-                  disabled={vectorizingImages}
-                  onClick={() => void onConvertAllImagesToVector(true)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#041E42] hover:bg-[#0A2D5E] disabled:opacity-60 text-white font-semibold rounded-md cursor-pointer"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${vectorizingImages ? 'animate-spin' : ''}`} />
-                  <span>
-                    {vectorizingImages
-                      ? 'Mengonversi ke Vektor...'
-                      : 'Konversi Semua Gambar ke Vektor SVG'}
-                  </span>
-                </button>
+                <div className="space-y-2">
+                  <button
+                    type="button"
+                    disabled={backingUp}
+                    onClick={onShareLocalBackup}
+                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-[#041E42] hover:bg-[#0A2D5E] disabled:opacity-60 text-white font-semibold rounded-lg cursor-pointer min-h-[40px]"
+                  >
+                    <Share2 className="w-4 h-4" />
+                    <span>{backingUp ? 'Menyiapkan File...' : 'Kirim via AirDrop / Share'}</span>
+                  </button>
+
+                  {pendingShareFile && onRetryPendingShare && (
+                    <button
+                      type="button"
+                      onClick={() => void onRetryPendingShare()}
+                      className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-lg cursor-pointer"
+                    >
+                      <Share2 className="w-3.5 h-3.5" />
+                      <span>Ketuk Sekali Lagi untuk Buka AirDrop</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={backingUp}
+                    onClick={onDownloadLocalBackup}
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-white border border-slate-300 hover:bg-slate-100 disabled:opacity-60 text-slate-800 font-semibold rounded-lg cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Simpan File Offline (.json.gz)</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* 2. Share via Wi-Fi P2P */}
+              <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 flex flex-col justify-between gap-3">
+                <div>
+                  <p className="text-slate-500 font-medium">2. Kirim via Wi-Fi (P2P Kode 6-Digit)</p>
+                  <p className="mt-1 text-slate-700 leading-relaxed">
+                    Kirim langsung ke browser iPad Viewer di jaringan Wi-Fi yang sama tanpa file harus masuk ke Google Drive.
+                  </p>
+                </div>
+
+                {!wifiShareState ? (
+                  <button
+                    type="button"
+                    disabled={backingUp || !isOnline}
+                    onClick={onStartWifiShare}
+                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-[#041E42] hover:bg-[#0A2D5E] disabled:opacity-60 text-white font-semibold rounded-lg cursor-pointer min-h-[40px]"
+                  >
+                    <Wifi className="w-4 h-4" />
+                    <span>{isOnline ? 'Buat Kode Kirim Wi-Fi' : 'Butuh Wi-Fi Tersambung'}</span>
+                  </button>
+                ) : (
+                  <div className="p-3 rounded-lg bg-white border border-slate-300 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-slate-500">
+                        KODE WI-FI VIEWER
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void onStopWifiShare()}
+                        title="Tutup sesi Wi-Fi"
+                        className="text-slate-400 hover:text-red-600 cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                    <div className="text-center py-1.5 rounded bg-slate-50 border border-slate-200 font-mono text-2xl font-bold tracking-[0.25em] text-[#041E42] tabular-nums">
+                      {wifiShareState.sessionCode}
+                    </div>
+                    <p className="text-[11px] text-slate-600 leading-relaxed">
+                      {wifiShareState.message} ({formatBackupByteSize(wifiShareState.fileSizeBytes)})
+                    </p>
+                    {wifiShareState.status === 'sending' && (
+                      <div className="w-full bg-slate-200 rounded-full h-1.5 overflow-hidden">
+                        <div
+                          className="bg-[#041E42] h-full transition-all"
+                          style={{ width: `${wifiShareState.progressPercent}%` }}
+                        />
+                      </div>
+                    )}
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={backingUp}
+                        onClick={onStartWifiShare}
+                        className="flex-1 px-2.5 py-1.5 rounded border border-slate-300 hover:bg-slate-100 text-slate-800 font-semibold cursor-pointer"
+                      >
+                        Kode Baru
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void onStopWifiShare()}
+                        className="px-2.5 py-1.5 rounded border border-red-200 text-red-700 hover:bg-red-50 font-semibold cursor-pointer"
+                      >
+                        Tutup
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* 3. Export Online (Google Drive) */}
+              <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 flex flex-col justify-between gap-3">
+                <div>
+                  <p className="text-slate-500 font-medium">3. Backup Cloud (Google Drive)</p>
+                  <p className="mt-1 text-slate-700 leading-relaxed">
+                    Unggah salinan cadangan terkompresi (<code className="font-mono">.json.gz</code>) ke folder <span className="font-semibold">MultiWeb Portal Daily Backups</span> di Google Drive Anda saat online.
+                  </p>
+                </div>
+                <div className="space-y-2">
+                  {!hasDriveToken && (
+                    <button
+                      type="button"
+                      disabled={!isOnline}
+                      onClick={onReconnectDriveOAuth}
+                      className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-white border border-slate-300 hover:bg-slate-100 disabled:opacity-50 text-slate-800 font-semibold rounded-lg cursor-pointer"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>Hubungkan Google Drive</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={backingUp || !isOnline}
+                    onClick={onRunManualDriveBackup}
+                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-[#041E42] hover:bg-[#0A2D5E] disabled:opacity-60 text-white font-semibold rounded-lg cursor-pointer min-h-[40px]"
+                  >
+                    <CloudUpload className="w-4 h-4" />
+                    <span>{backingUp ? 'Mengunggah ke Drive...' : 'Upload ke Google Drive'}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* 4. Mac Mini Server Preparation Card */}
+          <div className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-4 text-xs">
+            <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-slate-100">
+              <div className="flex items-start gap-2.5">
+                <Server className="w-4 h-4 text-[#041E42] shrink-0 mt-0.5" />
+                <div>
+                  <h4 className="text-sm font-bold text-slate-900">
+                    4. Persiapan Server Mac Mini (Untuk Penggunaan Nanti)
+                  </h4>
+                  <p className="mt-0.5 text-slate-600 leading-relaxed max-w-2xl">
+                    Saat Mac mini Anda sudah siap di bengkel atau melalui Cloudflare Tunnel, masukkan tautan HTTPS file <code className="font-mono">.json.gz</code> di sini. Seluruh iPad Viewer akan otomatis mendapat tombol <strong>Impor dari Server Mac Mini</strong> di menu Pilih Jenis Unit.
+                  </p>
+                </div>
+              </div>
+              <span
+                className={`px-2.5 py-1 rounded text-[11px] font-semibold border ${
+                  portalMeta.macMiniServerUrl
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    : 'bg-slate-50 border-slate-200 text-slate-600'
+                }`}
+              >
+                {portalMeta.macMiniServerUrl ? 'Terhubung ke URL Server' : 'Siap Diisi Nanti'}
+              </span>
+            </div>
+
+            {macMiniFeedback && (
+              <div
+                className={`p-3 rounded-lg border text-xs font-medium ${
+                  macMiniFeedback.type === 'ok'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : 'bg-red-50 border-red-200 text-red-900'
+                }`}
+              >
+                {macMiniFeedback.msg}
               </div>
             )}
 
-            {/* Unified Cloud Backup: Google Drive (Upload & Restore) */}
-            <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs">
-              <div className="text-slate-600 max-w-xl">
-                <span className="font-semibold text-slate-800">Cloud Backup (Google Drive):</span>{' '}
-                Simpan seluruh isi katalog, diagram, manual, dan armada ke Google Drive atau pulihkan cadangan terbaru ke perangkat ini.
+            <form onSubmit={handleSaveMacMiniServer} className="space-y-3">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div className="md:col-span-2">
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    URL File Buku Server Mac Mini (HTTPS)
+                  </label>
+                  <input
+                    type="url"
+                    value={macMiniUrl}
+                    onChange={(e) => setMacMiniUrl(e.target.value)}
+                    placeholder="https://data-bengkel.domainanda.com/portal-ss9-book.json.gz"
+                    className="w-full border border-slate-300 rounded-md px-3 py-2 font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Label Tombol Server
+                  </label>
+                  <input
+                    type="text"
+                    value={macMiniLabel}
+                    onChange={(e) => setMacMiniLabel(e.target.value)}
+                    placeholder="Server Mac Mini Bengkel"
+                    className="w-full border border-slate-300 rounded-md px-3 py-2 text-xs"
+                  />
+                </div>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
-                {!hasDriveToken && (
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+                <div className="md:col-span-2">
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Kunci Akses / Token Server (Opsional)
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showMacMiniToken ? 'text' : 'password'}
+                      value={macMiniToken}
+                      onChange={(e) => setMacMiniToken(e.target.value)}
+                      placeholder="Kosongkan jika server hanya internal atau tanpa token"
+                      className="w-full border border-slate-300 rounded-md pl-3 pr-9 py-2 font-mono text-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowMacMiniToken((v) => !v)}
+                      aria-label={showMacMiniToken ? 'Sembunyikan token' : 'Lihat token'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    >
+                      {showMacMiniToken ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    disabled={!isOnline}
-                    onClick={onReconnectDriveOAuth}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-slate-300 hover:bg-slate-100 disabled:opacity-50 text-slate-800 font-semibold rounded-md cursor-pointer"
+                    disabled={testingMacMini || !macMiniUrl.trim()}
+                    onClick={() => void handleTestMacMini()}
+                    className="px-3.5 py-2 border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-800 font-semibold rounded-md cursor-pointer"
                   >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                    <span>Hubungkan Google Drive</span>
+                    {testingMacMini ? 'Menguji...' : 'Tes Koneksi'}
                   </button>
-                )}
-                {onRestoreFromDrive && (
                   <button
-                    type="button"
-                    disabled={importingFromServer || backingUp || !isOnline}
-                    onClick={() => void onRestoreFromDrive()}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-white border border-slate-300 hover:bg-slate-100 disabled:opacity-60 text-slate-800 font-semibold rounded-md cursor-pointer"
+                    type="submit"
+                    disabled={savingMacMini}
+                    className="flex-1 px-4 py-2 bg-[#041E42] hover:bg-[#0A2D5E] disabled:opacity-50 text-white font-semibold rounded-md cursor-pointer"
                   >
-                    <CloudDownload className={`w-3.5 h-3.5 ${importingFromServer ? 'animate-pulse' : ''}`} />
-                    <span>{importingFromServer ? 'Memulihkan dari Drive...' : 'Pulihkan dari Google Drive'}</span>
+                    {savingMacMini ? 'Menyimpan...' : 'Simpan URL Server'}
                   </button>
-                )}
-                <button
-                  type="button"
-                  disabled={backingUp || importingFromServer || !isOnline}
-                  onClick={onRunManualDriveBackup}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-[#041E42] hover:bg-[#0A2D5E] disabled:opacity-60 text-white font-semibold rounded-md cursor-pointer"
-                >
-                  <CloudUpload className="w-3.5 h-3.5" />
-                  <span>{backingUp ? 'Mengunggah...' : 'Upload ke Google Drive'}</span>
-                </button>
+                </div>
               </div>
+            </form>
+
+            <div className="pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setShowMacMiniGuide((v) => !v)}
+                className="inline-flex items-center gap-1.5 font-semibold text-[#041E42] hover:underline cursor-pointer"
+              >
+                {showMacMiniGuide ? (
+                  <ChevronUp className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                )}
+                <span>Panduan &amp; Skrip Server Mac Mini (Node.js + Cloudflare Tunnel)</span>
+              </button>
+
+              {showMacMiniGuide && (
+                <div className="mt-3 p-4 rounded-lg bg-slate-50 border border-slate-200 space-y-3">
+                  <ol className="list-decimal list-inside space-y-1.5 text-slate-700 leading-relaxed">
+                    <li>
+                      Ekspor file buku <code className="font-mono">.json.gz</code> dari tombol di atas lalu taruh di folder Mac mini dengan nama <code className="font-mono">portal-ss9-book.json.gz</code>.
+                    </li>
+                    <li>
+                      Simpan skrip <code className="font-mono">macmini-server.mjs</code> di folder yang sama, lalu jalankan di Terminal Mac mini:{' '}
+                      <code className="font-mono bg-white px-1.5 py-0.5 rounded border border-slate-200">
+                        PORTAL_TOKEN=&quot;rahasia123&quot; node macmini-server.mjs
+                      </code>
+                    </li>
+                    <li>
+                      Buka jalur HTTPS aman dengan Cloudflare Tunnel:{' '}
+                      <code className="font-mono bg-white px-1.5 py-0.5 rounded border border-slate-200">
+                        cloudflared tunnel --url http://127.0.0.1:8787
+                      </code>{' '}
+                      (atau hubungkan ke domain Cloudflare Anda), lalu tempel URL HTTPS + <code className="font-mono">/portal-ss9-book.json.gz</code> ke kolom di atas.
+                    </li>
+                  </ol>
+
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <span className="font-mono text-[11px] font-semibold text-slate-600">
+                      macmini-server.mjs (Node.js bawaan, tanpa npm install)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyMacMiniScript()}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 font-semibold cursor-pointer"
+                    >
+                      {copiedMacMiniScript ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-emerald-600" />
+                          <span>Skrip Tersalin</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>Salin Skrip Server</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  <pre className="p-3 rounded bg-slate-900 text-slate-100 font-mono text-[11px] overflow-x-auto leading-relaxed">
+                    {MAC_MINI_NODE_SERVER_SCRIPT}
+                  </pre>
+                </div>
+              )}
             </div>
           </div>
 

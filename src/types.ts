@@ -88,7 +88,29 @@ export interface PortalMeta {
   lastBackupDriveFileId: string;
   lastBackupFileName: string;
   lastBackupBy: string;
+  macMiniServerUrl?: string;
+  macMiniServerLabel?: string;
+  macMiniAccessToken?: string;
   updatedBy: string;
+  adminEmails: string[];
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type WifiShareStatus = 'waiting' | 'paired' | 'completed' | 'cancelled';
+
+export interface WifiShareSession {
+  id: string;
+  sessionCode: string;
+  hostUid: string;
+  hostEmail: string;
+  fileName: string;
+  fileSizeBytes: number;
+  status: WifiShareStatus;
+  offerSdp: string;
+  answerSdp?: string;
+  viewerUid?: string;
+  viewerEmail?: string;
   adminEmails: string[];
   createdAt?: unknown;
   updatedAt?: unknown;

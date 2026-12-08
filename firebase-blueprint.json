@@ -189,6 +189,21 @@
           "type": "string",
           "maxLength": 120
         },
+        "macMiniServerUrl": {
+          "type": "string",
+          "description": "Optional HTTPS URL pointing to the workshop Mac mini backup file (.json.gz / .json).",
+          "maxLength": 300
+        },
+        "macMiniServerLabel": {
+          "type": "string",
+          "description": "Display label for the workshop Mac mini server.",
+          "maxLength": 80
+        },
+        "macMiniAccessToken": {
+          "type": "string",
+          "description": "Optional read-only bearer token sent when importing from the Mac mini server.",
+          "maxLength": 120
+        },
         "updatedBy": {
           "type": "string",
           "maxLength": 120
@@ -294,6 +309,75 @@
         }
       },
       "required": ["ownerUid", "ownerEmail", "items", "createdAt", "updatedAt"]
+    },
+    "WifiShareSession": {
+      "title": "WifiShareSession",
+      "description": "Ephemeral 6-digit WebRTC signaling session allowing an Editor to share a .json.gz book file directly to a Viewer over local Wi-Fi.",
+      "type": "object",
+      "properties": {
+        "sessionCode": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 16,
+          "pattern": "^[0-9]{6}$"
+        },
+        "hostUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hostEmail": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 120
+        },
+        "fileName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "fileSizeBytes": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["waiting", "paired", "completed", "cancelled"]
+        },
+        "offerSdp": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 20000
+        },
+        "answerSdp": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "viewerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "viewerEmail": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 120
+        },
+        "adminEmails": {
+          "type": "array",
+          "description": "Bounded list (max 10) of active Editor emails."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["sessionCode", "hostUid", "hostEmail", "fileName", "fileSizeBytes", "status", "offerSdp", "adminEmails", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -307,7 +391,7 @@
     },
     "/portalMeta/{metaId}": {
       "schema": { "$ref": "#/entities/PortalMeta" },
-      "description": "Portal branding, vehicle series registry, and automated Google Drive backup configuration."
+      "description": "Portal branding, vehicle series registry, Mac mini server config, and Google Drive backup status."
     },
     "/portalSections/{sectionId}": {
       "schema": { "$ref": "#/entities/PortalSection" },
@@ -316,6 +400,10 @@
     "/pickLists/{userId}": {
       "schema": { "$ref": "#/entities/PickList" },
       "description": "Per-user spare parts pick list / order sheet."
+    },
+    "/wifiShareSessions/{sessionCode}": {
+      "schema": { "$ref": "#/entities/WifiShareSession" },
+      "description": "Ephemeral 6-digit WebRTC signaling document for direct Wi-Fi file transfer from Editor to Viewer."
     }
   }
 }

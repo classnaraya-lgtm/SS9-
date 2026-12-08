@@ -1047,6 +1047,7 @@ function enqueueConfigMutation(
   mutator: (curr: LocalPortalConfig) => {
     nextConfig: LocalPortalConfig;
     extraPuts?: Array<{ key: string; value: unknown }>;
+    deletes?: string[];
   }
 ): Promise<LocalPortalConfig> {
   const task = writeQueue.then(async () => {
@@ -1060,15 +1061,18 @@ function enqueueConfigMutation(
         // Ignore close error
       }
     }
-    const { nextConfig, extraPuts = [] } = mutator(curr);
+    const { nextConfig, extraPuts = [], deletes = [] } = mutator(curr);
     const normalizedNext: LocalPortalConfig = {
       ...nextConfig,
       syncPolicyVersion: CURRENT_SYNC_POLICY_VERSION,
     };
-    await putKeysAtomically([
-      { key: CONFIG_KEY, value: normalizedNext },
-      ...extraPuts,
-    ]);
+    await putKeysAtomically(
+      [
+        { key: CONFIG_KEY, value: normalizedNext },
+        ...extraPuts,
+      ],
+      deletes
+    );
     return normalizedNext;
   });
   writeQueue = task.then(
@@ -1306,13 +1310,16 @@ export async function restoreLocalSnapshotBatch(params: {
   sections?: Record<string, PortalSection<unknown>>;
   contributions?: ViewerContribution[];
   fallbackMeta: PortalMeta;
+  replaceSections?: boolean;
 }): Promise<LocalPortalState> {
   const mediaPuts = new Map<string, string>();
   const extraPuts: Array<{ key: string; value: unknown }> = [];
+  const restoredSectionIds = new Set<string>();
 
   if (params.sections && typeof params.sections === 'object') {
     for (const [secId, sec] of Object.entries(params.sections)) {
       if (!sec || typeof sec !== 'object') continue;
+      restoredSectionIds.add(secId);
       const cleanSec = dehydrateMediaInValue(
         stripUndefinedShallowDeep<PortalSection<unknown>>({
           ...sec,
@@ -1324,16 +1331,13 @@ export async function restoreLocalSnapshotBatch(params: {
     }
   }
 
+  let cleanContributions: ViewerContribution[] | null = null;
   if (Array.isArray(params.contributions)) {
+    cleanContributions = dehydrateMediaInValue(stripUndefinedShallowDeep(params.contributions), mediaPuts);
     extraPuts.push({
       key: CONTRIBUTIONS_KEY,
-      value: dehydrateMediaInValue(stripUndefinedShallowDeep(params.contributions), mediaPuts),
+      value: cleanContributions,
     });
-  }
-
-  const compressedMedia = await buildMediaPutEntries(mediaPuts);
-  for (const entry of compressedMedia) {
-    extraPuts.push(entry);
   }
 
   const baseMeta = params.fallbackMeta;
@@ -1355,6 +1359,67 @@ export async function restoreLocalSnapshotBatch(params: {
       )
     : null;
 
+  // Build compressed med:* entries AFTER sections, contributions, AND resolvedMeta are all dehydrated
+  const compressedMedia = await buildMediaPutEntries(mediaPuts);
+  for (const entry of compressedMedia) {
+    extraPuts.push(entry);
+  }
+
+  // Clean up stale sec:* (when replaceSections is true) and orphaned med:* blobs from older books
+  const deletes: string[] = [];
+  const db = await openLocalDb();
+  if (db) {
+    try {
+      const existingKeys: string[] = await new Promise((resolve) => {
+        try {
+          const tx = db.transaction(STORE_NAME, 'readonly');
+          const req = tx.objectStore(STORE_NAME).getAllKeys();
+          req.onsuccess = () => resolve((req.result || []).map(String));
+          req.onerror = () => resolve([]);
+        } catch {
+          resolve([]);
+        }
+      });
+
+      const retainedMediaKeys = new Set<string>();
+      for (const entry of extraPuts) {
+        if (!entry.key.startsWith(MED_PREFIX)) {
+          collectMediaRefsInValue(entry.value, retainedMediaKeys);
+        }
+      }
+      if (resolvedMeta) {
+        collectMediaRefsInValue(resolvedMeta, retainedMediaKeys);
+      }
+
+      for (const k of existingKeys) {
+        if (k.startsWith(SEC_PREFIX)) {
+          const secId = k.slice(SEC_PREFIX.length);
+          if (params.replaceSections && secId !== 'backup_history' && !restoredSectionIds.has(secId)) {
+            deletes.push(k);
+          } else if (!restoredSectionIds.has(secId)) {
+            const keptSec = await readSingleKey(db, k);
+            collectMediaRefsInValue(keptSec, retainedMediaKeys);
+          }
+        }
+      }
+
+      for (const k of existingKeys) {
+        if (k.startsWith(MED_PREFIX)) {
+          const medId = k.slice(MED_PREFIX.length);
+          if (!retainedMediaKeys.has(medId) && !mediaPuts.has(k)) {
+            deletes.push(k);
+          }
+        }
+      }
+    } finally {
+      try {
+        db.close();
+      } catch {
+        // Ignore
+      }
+    }
+  }
+
   await enqueueConfigMutation((curr) => ({
     nextConfig: {
       ...curr,
@@ -1367,8 +1432,10 @@ export async function restoreLocalSnapshotBatch(params: {
       lastSyncedAtIso: new Date().toISOString(),
     },
     extraPuts,
+    deletes,
   }));
 
+  clearLocalMediaRamCache();
   return loadLocalPortalState();
 }
 
@@ -1551,3 +1618,112 @@ export async function migrateAllStoredImagesToVector(options?: {
     }
   }
 }
+
+export interface LocalPortalStorageStats {
+  sectionCount: number;
+  mediaCount: number;
+  estimatedBookBytes: number;
+  browserUsageBytes: number | null;
+  browserQuotaBytes: number | null;
+}
+
+/**
+ * Measures local IndexedDB book footprint (one cursor entry at a time to keep RAM flat)
+ * and browser origin storage quota/usage via navigator.storage.estimate().
+ */
+export async function getLocalPortalStorageStats(): Promise<LocalPortalStorageStats> {
+  let browserUsageBytes: number | null = null;
+  let browserQuotaBytes: number | null = null;
+
+  if (typeof navigator !== 'undefined' && navigator.storage && typeof navigator.storage.estimate === 'function') {
+    try {
+      const est = await navigator.storage.estimate();
+      if (typeof est.usage === 'number' && Number.isFinite(est.usage)) {
+        browserUsageBytes = est.usage;
+      }
+      if (typeof est.quota === 'number' && Number.isFinite(est.quota) && est.quota > 0) {
+        browserQuotaBytes = est.quota;
+      }
+    } catch {
+      // Ignore unsupported storage estimate
+    }
+  }
+
+  let sectionCount = 0;
+  let mediaCount = 0;
+  let estimatedBookBytes = 0;
+
+  const db = await openLocalDb();
+  if (!db) {
+    return {
+      sectionCount,
+      mediaCount,
+      estimatedBookBytes,
+      browserUsageBytes,
+      browserQuotaBytes,
+    };
+  }
+
+  try {
+    await new Promise<void>((resolve) => {
+      try {
+        const tx = db.transaction(STORE_NAME, 'readonly');
+        const store = tx.objectStore(STORE_NAME);
+        const req = store.openCursor();
+        req.onsuccess = () => {
+          const cursor = req.result;
+          if (!cursor) {
+            resolve();
+            return;
+          }
+          const key = String(cursor.key || '');
+          const val = cursor.value;
+          if (key.startsWith(SEC_PREFIX)) {
+            sectionCount += 1;
+          } else if (key.startsWith(MED_PREFIX)) {
+            mediaCount += 1;
+          }
+
+          if (typeof val === 'string') {
+            estimatedBookBytes += val.length;
+          } else if (val instanceof Blob) {
+            estimatedBookBytes += val.size;
+          } else if (val && typeof val === 'object') {
+            const maybePayload = val as { alg?: string; bytes?: unknown };
+            if (maybePayload.bytes instanceof Uint8Array) {
+              estimatedBookBytes += maybePayload.bytes.byteLength;
+            } else if (maybePayload.bytes instanceof ArrayBuffer) {
+              estimatedBookBytes += maybePayload.bytes.byteLength;
+            } else {
+              try {
+                estimatedBookBytes += JSON.stringify(val).length;
+              } catch {
+                // Ignore unserializable object
+              }
+            }
+          }
+          cursor.continue();
+        };
+        req.onerror = () => resolve();
+        tx.onabort = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  } finally {
+    try {
+      db.close();
+    } catch {
+      // Ignore
+    }
+  }
+
+  return {
+    sectionCount,
+    mediaCount,
+    estimatedBookBytes,
+    browserUsageBytes,
+    browserQuotaBytes,
+  };
+}
+

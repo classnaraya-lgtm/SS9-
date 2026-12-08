@@ -621,10 +621,24 @@ export function subscribePortalSection<T>(
   );
 }
 
+export async function fetchLatestPortalMetaOnce(): Promise<PortalMeta | null> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return null;
+  if (!auth.currentUser?.emailVerified) return null;
+  try {
+    const snap = await getDocFromServer(doc(db, 'portalMeta', 'config'));
+    return snap.exists() ? (snap.data() as PortalMeta) : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function updatePortalConfig(params: {
   portalTitle: string;
   subtitle: string;
   vehicles: VehicleModel[];
+  macMiniServerUrl?: string;
+  macMiniServerLabel?: string;
+  macMiniAccessToken?: string;
   adminEmails: string[];
 }): Promise<void> {
   const path = 'portalMeta/config';
@@ -633,6 +647,18 @@ export async function updatePortalConfig(params: {
   const cleanVehicles = stripUndefinedDeep(params.vehicles.slice(0, 100));
   const cleanTitle = (params.portalTitle || 'Portal SS9').trim().slice(0, 100) || 'Portal SS9';
   const cleanSubtitle = (params.subtitle || '').trim().slice(0, 120);
+  const cleanServerUrl =
+    typeof params.macMiniServerUrl === 'string'
+      ? params.macMiniServerUrl.trim().slice(0, 300)
+      : undefined;
+  const cleanServerLabel =
+    typeof params.macMiniServerLabel === 'string'
+      ? params.macMiniServerLabel.trim().slice(0, 80)
+      : undefined;
+  const cleanServerToken =
+    typeof params.macMiniAccessToken === 'string'
+      ? params.macMiniAccessToken.trim().slice(0, 120)
+      : undefined;
   const admins = normalizeAdminEmails(params.adminEmails);
 
   if (!caller) {
@@ -650,6 +676,9 @@ export async function updatePortalConfig(params: {
         portalTitle: cleanTitle,
         subtitle: cleanSubtitle,
         vehicles: cleanVehicles,
+        ...(cleanServerUrl !== undefined ? { macMiniServerUrl: cleanServerUrl } : {}),
+        ...(cleanServerLabel !== undefined ? { macMiniServerLabel: cleanServerLabel } : {}),
+        ...(cleanServerToken !== undefined ? { macMiniAccessToken: cleanServerToken } : {}),
         adminEmails: admins,
         updatedBy: caller,
         createdAt: serverTimestamp(),
@@ -666,6 +695,15 @@ export async function updatePortalConfig(params: {
         updatedBy: caller,
         updatedAt: serverTimestamp(),
       };
+      if (cleanServerUrl !== undefined) {
+        repairPatch.macMiniServerUrl = cleanServerUrl;
+      }
+      if (cleanServerLabel !== undefined) {
+        repairPatch.macMiniServerLabel = cleanServerLabel;
+      }
+      if (cleanServerToken !== undefined) {
+        repairPatch.macMiniAccessToken = cleanServerToken;
+      }
       if (typeof existingData.autoBackupEnabled !== 'boolean') {
         repairPatch.autoBackupEnabled = fallback.autoBackupEnabled;
       }

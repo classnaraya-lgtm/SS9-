@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
@@ -8,11 +8,15 @@ import {
   Hash,
   Layers,
   LogOut,
+  MoreVertical,
+  Server,
   ShieldCheck,
   Upload,
+  Wifi,
   X,
 } from 'lucide-react';
 import { PortalSection, UserRole, VehicleModel } from '../types';
+import { WifiReceiverState } from '../services/wifiShareService';
 import {
   MatchedContentSummary,
   countMatchingPortalContent,
@@ -26,6 +30,7 @@ interface UnitVinGateProps {
   portalTitle: string;
   userEmail: string;
   role: UserRole;
+  isOnline?: boolean;
   dataLoading: boolean;
   vehicles: VehicleModel[];
   sections: Record<string, PortalSection<unknown>>;
@@ -42,6 +47,11 @@ interface UnitVinGateProps {
   importingFromServer?: boolean;
   restoringFile?: boolean;
   recoveryMessage?: string | null;
+  macMiniServerUrl?: string;
+  macMiniServerLabel?: string;
+  wifiReceiveState?: WifiReceiverState | null;
+  onReceiveFromWifiCode?: (code: string) => Promise<void>;
+  onRestoreFromMacMini?: (overrideUrl?: string, overrideToken?: string) => Promise<void>;
   onRestoreFromDrive?: () => Promise<void>;
   onRestoreFromJsonFile?: (file: File) => Promise<void>;
 }
@@ -50,6 +60,7 @@ export const UnitVinGate: React.FC<UnitVinGateProps> = ({
   portalTitle,
   userEmail,
   role,
+  isOnline = true,
   dataLoading,
   vehicles,
   sections,
@@ -62,6 +73,11 @@ export const UnitVinGate: React.FC<UnitVinGateProps> = ({
   importingFromServer = false,
   restoringFile = false,
   recoveryMessage = null,
+  macMiniServerUrl = '',
+  macMiniServerLabel = 'Server Mac Mini Bengkel',
+  wifiReceiveState = null,
+  onReceiveFromWifiCode,
+  onRestoreFromMacMini,
   onRestoreFromDrive,
   onRestoreFromJsonFile,
 }) => {
@@ -75,6 +91,47 @@ export const UnitVinGate: React.FC<UnitVinGateProps> = ({
   const [mismatchFixVehicle, setMismatchFixVehicle] = useState<VehicleModel | null>(null);
   const [matchingInProgress, setMatchingInProgress] = useState<boolean>(false);
   const [pendingBookFile, setPendingBookFile] = useState<File | null>(null);
+  const [confirmDriveOverwrite, setConfirmDriveOverwrite] = useState<boolean>(false);
+  const [confirmMacMiniOverwrite, setConfirmMacMiniOverwrite] = useState<boolean>(false);
+  const [wifiPanelOpen, setWifiPanelOpen] = useState<boolean>(false);
+  const [wifiCodeInput, setWifiCodeInput] = useState<string>('');
+  const [macMiniPanelOpen, setMacMiniPanelOpen] = useState<boolean>(false);
+  const [customServerUrl, setCustomServerUrl] = useState<string>('');
+  const [customServerToken, setCustomServerToken] = useState<string>('');
+  const [headerMenuOpen, setHeaderMenuOpen] = useState<boolean>(false);
+  const [importSectionOpen, setImportSectionOpen] = useState<boolean>(false);
+  const headerMenuRef = useRef<HTMLDivElement | null>(null);
+  const importSectionRef = useRef<HTMLDivElement | null>(null);
+
+  const hasImportActions = Boolean(
+    onRestoreFromJsonFile || onRestoreFromDrive || onReceiveFromWifiCode || onRestoreFromMacMini
+  );
+
+  useEffect(() => {
+    if (selectedUnitId !== 'none' && !vehicles.some((v) => v.id === selectedUnitId)) {
+      setSelectedUnitId('none');
+    }
+  }, [vehicles, selectedUnitId]);
+
+  useEffect(() => {
+    if (!headerMenuOpen) return;
+    const handleOutside = (ev: MouseEvent | TouchEvent) => {
+      if (headerMenuRef.current && !headerMenuRef.current.contains(ev.target as Node)) {
+        setHeaderMenuOpen(false);
+      }
+    };
+    const handleKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setHeaderMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('touchstart', handleOutside);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('touchstart', handleOutside);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [headerMenuOpen]);
 
   const totalBookItems = useMemo(
     () =>
@@ -191,6 +248,55 @@ export const UnitVinGate: React.FC<UnitVinGateProps> = ({
               <span>Keluar</span>
             </button>
           )}
+          {hasImportActions && (
+            <div ref={headerMenuRef} className="relative shrink-0">
+              <button
+                type="button"
+                aria-label="Menu tersembunyi impor data"
+                aria-expanded={headerMenuOpen}
+                onClick={() => setHeaderMenuOpen((v) => !v)}
+                className={`inline-flex items-center justify-center w-9 h-9 rounded transition-colors cursor-pointer ${
+                  headerMenuOpen || importSectionOpen
+                    ? 'bg-white/20 text-white'
+                    : 'bg-white/5 hover:bg-white/15 text-white/75 hover:text-white'
+                }`}
+              >
+                <MoreVertical className="w-4 h-4" />
+              </button>
+
+              {headerMenuOpen && (
+                <div className="absolute right-0 mt-2 w-60 bg-white border border-slate-200 rounded-lg shadow-lg py-1.5 z-50 text-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !importSectionOpen;
+                      setImportSectionOpen(next);
+                      setHeaderMenuOpen(false);
+                      if (next) {
+                        window.setTimeout(() => {
+                          importSectionRef.current?.scrollIntoView({
+                            behavior: 'smooth',
+                            block: 'nearest',
+                          });
+                        }, 60);
+                      }
+                    }}
+                    className="w-full px-3.5 py-2.5 text-left text-xs font-semibold hover:bg-slate-50 flex items-center justify-between gap-2 cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2 text-[#041E42]">
+                      <Upload className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {importSectionOpen ? 'Tutup Menu Impor Data' : 'Impor Data Portal'}
+                      </span>
+                    </span>
+                    <span className="text-[10px] font-medium text-slate-400">
+                      {importSectionOpen ? 'Aktif' : 'Buka'}
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </header>
 
@@ -213,48 +319,11 @@ export const UnitVinGate: React.FC<UnitVinGateProps> = ({
               </p>
             </div>
 
-            {!dataLoading && isPlaceholderData && (onRestoreFromDrive || onRestoreFromJsonFile) && (
-              <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-950 space-y-2.5">
+            {!dataLoading && isPlaceholderData && (
+              <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-950">
                 <p className="font-semibold">
-                  Memori perangkat belum memuat buku katalog Anda. Buka file buku (.json.gz / .json) dari memori perangkat atau pulihkan dari Google Drive:
+                  Memori perangkat masih menampilkan data contoh bawaan. Tekan ikon titik tiga (<strong>⋮</strong>) di pojok kanan atas untuk membuka menu impor katalog Anda.
                 </p>
-                <div className="flex flex-wrap items-center gap-2">
-                  {onRestoreFromJsonFile && (
-                    <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#041E42] hover:bg-[#0A2D5E] text-white font-semibold cursor-pointer">
-                      <Upload className="w-3.5 h-3.5" />
-                      <span>
-                        {restoringFile ? 'Memuat File Buku ke iPad...' : 'Buka File Buku dari Memori iPad'}
-                      </span>
-                      <input
-                        type="file"
-                        disabled={restoringFile}
-                        accept=".json,.gz,.json.gz,application/json,application/gzip,application/x-gzip"
-                        onChange={(e) => {
-                          const file = e.target.files?.[0];
-                          e.target.value = '';
-                          if (file) void onRestoreFromJsonFile(file);
-                        }}
-                        className="hidden"
-                      />
-                    </label>
-                  )}
-                  {onRestoreFromDrive && (
-                    <button
-                      type="button"
-                      disabled={importingFromServer || restoringFile}
-                      onClick={() => void onRestoreFromDrive()}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-white border border-amber-300 hover:bg-amber-100 disabled:opacity-60 text-amber-950 font-semibold cursor-pointer"
-                    >
-                      <CloudDownload className="w-3.5 h-3.5" />
-                      <span>
-                        {importingFromServer ? 'Memulihkan dari Drive...' : 'Pulihkan dari Google Drive'}
-                      </span>
-                    </button>
-                  )}
-                </div>
-                {recoveryMessage && (
-                  <p className="text-[11px] font-medium text-[#041E42]">{recoveryMessage}</p>
-                )}
               </div>
             )}
 
@@ -494,69 +563,366 @@ export const UnitVinGate: React.FC<UnitVinGateProps> = ({
               </form>
             )}
 
-            <div className="pt-3 border-t border-slate-100 space-y-2.5 text-xs text-slate-600">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <ShieldCheck className="w-4 h-4 text-[#041E42] shrink-0" />
-                  <span className="truncate">
-                    {!isPlaceholderData
-                      ? `Buku aktif di memori iPad: ${vehicles.length} armada · ${totalBookItems} data teknis siap offline.`
-                      : 'Unit dengan tipe sama berbagi 1 sumber data dan otomatis tersaring sesuai VIN.'}
-                  </span>
-                </div>
-                {!dataLoading && !isPlaceholderData && onRestoreFromJsonFile && (
-                  <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-[#041E42] font-semibold cursor-pointer shrink-0">
-                    <Upload className="w-3.5 h-3.5" />
-                    <span>
-                      {restoringFile ? 'Memuat File Buku...' : 'Muat / Ganti File Buku'}
-                    </span>
-                    <input
-                      type="file"
-                      disabled={restoringFile}
-                      accept=".json,.gz,.json.gz,application/json,application/gzip,application/x-gzip"
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        e.target.value = '';
-                        if (file) setPendingBookFile(file);
-                      }}
-                      className="hidden"
-                    />
-                  </label>
-                )}
+            <div className="pt-4 border-t border-slate-100 space-y-3 text-xs text-slate-600">
+              <div className="flex items-center gap-2 min-w-0">
+                <ShieldCheck className="w-4 h-4 text-[#041E42] shrink-0" />
+                <span className="truncate">
+                  {!isPlaceholderData
+                    ? `Buku aktif di memori perangkat: ${vehicles.length} armada · ${totalBookItems} data teknis siap offline.`
+                    : 'Unit dengan tipe sama berbagi 1 sumber data dan otomatis tersaring sesuai VIN.'}
+                </span>
               </div>
 
-              {pendingBookFile && onRestoreFromJsonFile && (
-                <div className="p-2.5 rounded-lg bg-sky-50 border border-sky-200 flex flex-wrap items-center justify-between gap-2 text-[#041E42]">
-                  <span>
-                    Ganti isi memori iPad dengan buku <strong>{pendingBookFile.name}</strong>? Data offline saat ini akan digantikan oleh isi file tersebut.
-                  </span>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      disabled={restoringFile}
-                      onClick={() => setPendingBookFile(null)}
-                      className="px-2.5 py-1 rounded border border-slate-300 bg-white text-slate-700 font-semibold cursor-pointer"
-                    >
-                      Batal
-                    </button>
-                    <button
-                      type="button"
-                      disabled={restoringFile}
-                      onClick={async () => {
-                        const target = pendingBookFile;
-                        setPendingBookFile(null);
-                        await onRestoreFromJsonFile(target);
-                      }}
-                      className="px-2.5 py-1 rounded bg-[#041E42] hover:bg-[#0A2D5E] text-white font-semibold cursor-pointer"
-                    >
-                      {restoringFile ? 'Memuat...' : 'Ya, Muat Buku'}
-                    </button>
+              {!dataLoading && hasImportActions && (
+                <div
+                  ref={importSectionRef}
+                  className={`grid transition-[grid-template-rows,opacity] duration-200 ease-out ${
+                    importSectionOpen
+                      ? 'grid-rows-[1fr] opacity-100'
+                      : 'grid-rows-[0fr] opacity-0 pointer-events-none'
+                  }`}
+                >
+                  <div className="overflow-hidden">
+                    {importSectionOpen && (
+                <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-800">
+                      Impor Data Portal (Offline File / Wi-Fi / Server)
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className="text-[11px] text-slate-500">
+                        AirDrop · Wi-Fi 6-Digit · Mac Mini · Drive
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setImportSectionOpen(false)}
+                        aria-label="Sembunyikan menu impor"
+                        className="p-1 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {onRestoreFromJsonFile && (
+                      <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-[#041E42] font-semibold cursor-pointer">
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>
+                          {restoringFile ? 'Mengimpor File Offline...' : 'Impor File Offline (.json.gz)'}
+                        </span>
+                        <input
+                          type="file"
+                          disabled={restoringFile || importingFromServer}
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            e.target.value = '';
+                            if (!file) return;
+                            if (isPlaceholderData) {
+                              void onRestoreFromJsonFile(file);
+                            } else {
+                              setConfirmDriveOverwrite(false);
+                              setConfirmMacMiniOverwrite(false);
+                              setPendingBookFile(file);
+                            }
+                          }}
+                          className="hidden"
+                        />
+                      </label>
+                    )}
+
+                    {onReceiveFromWifiCode && (
+                      <button
+                        type="button"
+                        disabled={importingFromServer || restoringFile || !isOnline}
+                        onClick={() => {
+                          setMacMiniPanelOpen(false);
+                          setWifiPanelOpen((v) => !v);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-50 text-[#041E42] font-semibold cursor-pointer"
+                      >
+                        <Wifi className="w-3.5 h-3.5" />
+                        <span>Terima via Wi-Fi (Kode 6-Digit)</span>
+                      </button>
+                    )}
+
+                    {onRestoreFromMacMini && (
+                      macMiniServerUrl ? (
+                        <button
+                          type="button"
+                          disabled={importingFromServer || restoringFile || !isOnline}
+                          onClick={() => {
+                            if (isPlaceholderData) {
+                              void onRestoreFromMacMini();
+                            } else {
+                              setPendingBookFile(null);
+                              setConfirmDriveOverwrite(false);
+                              setConfirmMacMiniOverwrite(true);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#041E42] hover:bg-[#0A2D5E] disabled:opacity-60 text-white font-semibold cursor-pointer"
+                        >
+                          <Server className={`w-3.5 h-3.5 ${importingFromServer ? 'animate-pulse' : ''}`} />
+                          <span>
+                            {importingFromServer
+                              ? 'Mengimpor dari Server...'
+                              : `Impor dari ${macMiniServerLabel || 'Server Mac Mini'}`}
+                          </span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={importingFromServer || restoringFile}
+                          onClick={() => {
+                            setWifiPanelOpen(false);
+                            setMacMiniPanelOpen((v) => !v);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-semibold cursor-pointer"
+                        >
+                          <Server className="w-3.5 h-3.5" />
+                          <span>Server Mac Mini (Nanti)</span>
+                        </button>
+                      )
+                    )}
+
+                    {onRestoreFromDrive && (
+                      <button
+                        type="button"
+                        disabled={importingFromServer || restoringFile || !isOnline}
+                        onClick={() => {
+                          if (isPlaceholderData) {
+                            void onRestoreFromDrive();
+                          } else {
+                            setPendingBookFile(null);
+                            setConfirmMacMiniOverwrite(false);
+                            setConfirmDriveOverwrite(true);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#041E42] hover:bg-[#0A2D5E] disabled:opacity-60 text-white font-semibold cursor-pointer"
+                      >
+                        <CloudDownload className={`w-3.5 h-3.5 ${importingFromServer ? 'animate-pulse' : ''}`} />
+                        <span>
+                          {importingFromServer ? 'Mengimpor dari Drive...' : 'Impor Online (Google Drive)'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Inline Panel: Receive via Wi-Fi 6-Digit Code */}
+                  {wifiPanelOpen && onReceiveFromWifiCode && (
+                    <div className="p-3 rounded-lg bg-white border border-slate-300 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-slate-900">
+                          Terima File Langsung via Wi-Fi dari Editor
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setWifiPanelOpen(false)}
+                          className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-slate-600 leading-relaxed">
+                        Masukkan 6 digit kode Wi-Fi yang muncul di iPad Editor. Setelah diterima, file otomatis tersimpan ke memori iPad ini{!isPlaceholderData ? ' (menggantikan data lokal saat ini)' : ''}.
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          maxLength={6}
+                          value={wifiCodeInput}
+                          onChange={(e) => setWifiCodeInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                          placeholder="Contoh: 482910"
+                          className="w-40 border border-slate-300 rounded-md px-3 py-2 font-mono text-sm tracking-[0.2em] text-center uppercase text-slate-900 focus:outline-none focus:border-[#041E42]"
+                        />
+                        <button
+                          type="button"
+                          disabled={
+                            wifiCodeInput.length !== 6 ||
+                            importingFromServer ||
+                            restoringFile ||
+                            !isOnline ||
+                            wifiReceiveState?.status === 'joining' ||
+                            wifiReceiveState?.status === 'connecting' ||
+                            wifiReceiveState?.status === 'receiving'
+                          }
+                          onClick={() => void onReceiveFromWifiCode(wifiCodeInput)}
+                          className="px-4 py-2 rounded-md bg-[#041E42] hover:bg-[#0A2D5E] disabled:opacity-50 text-white font-semibold cursor-pointer"
+                        >
+                          {wifiReceiveState?.status === 'joining' ||
+                          wifiReceiveState?.status === 'connecting' ||
+                          wifiReceiveState?.status === 'receiving'
+                            ? 'Menerima...'
+                            : 'Terima & Impor'}
+                        </button>
+                      </div>
+                      {wifiReceiveState && (
+                        <div className="space-y-1.5">
+                          <p
+                            className={`text-[11px] font-medium ${
+                              wifiReceiveState.status === 'error'
+                                ? 'text-red-700'
+                                : 'text-[#041E42]'
+                            }`}
+                          >
+                            {wifiReceiveState.message}
+                          </p>
+                          {wifiReceiveState.status === 'receiving' && (
+                            <div className="w-full bg-slate-200 rounded-full h-1.5 overflow-hidden">
+                              <div
+                                className="bg-[#041E42] h-full transition-all"
+                                style={{ width: `${wifiReceiveState.progressPercent}%` }}
+                              />
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Inline Panel: Mac Mini Server Manual / Prep when not yet configured */}
+                  {macMiniPanelOpen && !macMiniServerUrl && onRestoreFromMacMini && (
+                    <div className="p-3 rounded-lg bg-white border border-slate-300 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-slate-900">
+                          Server Mac Mini Belum Dikonfigurasi
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setMacMiniPanelOpen(false)}
+                          className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-slate-600 leading-relaxed">
+                        Nanti setelah server Mac mini aktif, Editor cukup menyimpan URL HTTPS-nya sekali di menu <strong>Backup &amp; Kelola iPad</strong> agar tombol impor otomatis aktif di seluruh perangkat. Jika sudah punya URL server sekarang, tempel di bawah:
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <input
+                          type="url"
+                          value={customServerUrl}
+                          onChange={(e) => setCustomServerUrl(e.target.value)}
+                          placeholder="https://data-bengkel.domainanda.com/portal-ss9-book.json.gz"
+                          className="sm:col-span-2 border border-slate-300 rounded-md px-2.5 py-1.5 font-mono text-[11px]"
+                        />
+                        <input
+                          type="password"
+                          value={customServerToken}
+                          onChange={(e) => setCustomServerToken(e.target.value)}
+                          placeholder="Token (opsional)"
+                          className="border border-slate-300 rounded-md px-2.5 py-1.5 font-mono text-[11px]"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        disabled={!customServerUrl.trim() || importingFromServer || !isOnline}
+                        onClick={() =>
+                          void onRestoreFromMacMini(customServerUrl.trim(), customServerToken.trim())
+                        }
+                        className="px-3.5 py-1.5 rounded-md bg-[#041E42] hover:bg-[#0A2D5E] disabled:opacity-50 text-white font-semibold cursor-pointer"
+                      >
+                        {importingFromServer ? 'Mengunduh...' : 'Impor dari URL Server'}
+                      </button>
+                    </div>
+                  )}
+
+                  {pendingBookFile && onRestoreFromJsonFile && (
+                    <div className="p-2.5 rounded-lg bg-sky-50 border border-sky-200 flex flex-wrap items-center justify-between gap-2 text-[#041E42]">
+                      <span>
+                        Ganti isi memori perangkat dengan file <strong>{pendingBookFile.name}</strong>? Data offline saat ini akan digantikan oleh isi file tersebut.
+                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={restoringFile}
+                          onClick={() => setPendingBookFile(null)}
+                          className="px-2.5 py-1 rounded border border-slate-300 bg-white text-slate-700 font-semibold cursor-pointer"
+                        >
+                          Batal
+                        </button>
+                        <button
+                          type="button"
+                          disabled={restoringFile}
+                          onClick={async () => {
+                            const target = pendingBookFile;
+                            setPendingBookFile(null);
+                            await onRestoreFromJsonFile(target);
+                          }}
+                          className="px-2.5 py-1 rounded bg-[#041E42] hover:bg-[#0A2D5E] text-white font-semibold cursor-pointer"
+                        >
+                          {restoringFile ? 'Mengimpor...' : 'Ya, Impor File'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {confirmMacMiniOverwrite && onRestoreFromMacMini && (
+                    <div className="p-2.5 rounded-lg bg-sky-50 border border-sky-200 flex flex-wrap items-center justify-between gap-2 text-[#041E42]">
+                      <span>
+                        Unduh &amp; muat buku terbaru dari <strong>{macMiniServerLabel || 'Server Mac Mini'}</strong>? Data lokal saat ini akan digantikan oleh isi server.
+                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={importingFromServer}
+                          onClick={() => setConfirmMacMiniOverwrite(false)}
+                          className="px-2.5 py-1 rounded border border-slate-300 bg-white text-slate-700 font-semibold cursor-pointer"
+                        >
+                          Batal
+                        </button>
+                        <button
+                          type="button"
+                          disabled={importingFromServer}
+                          onClick={async () => {
+                            setConfirmMacMiniOverwrite(false);
+                            await onRestoreFromMacMini();
+                          }}
+                          className="px-2.5 py-1 rounded bg-[#041E42] hover:bg-[#0A2D5E] text-white font-semibold cursor-pointer"
+                        >
+                          {importingFromServer ? 'Mengimpor...' : 'Ya, Impor dari Server'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {confirmDriveOverwrite && onRestoreFromDrive && (
+                    <div className="p-2.5 rounded-lg bg-sky-50 border border-sky-200 flex flex-wrap items-center justify-between gap-2 text-[#041E42]">
+                      <span>
+                        Pulihkan cadangan terbaru dari <strong>Google Drive</strong> ke perangkat ini? Data lokal saat ini akan digantikan oleh cadangan Drive terbaru.
+                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={importingFromServer}
+                          onClick={() => setConfirmDriveOverwrite(false)}
+                          className="px-2.5 py-1 rounded border border-slate-300 bg-white text-slate-700 font-semibold cursor-pointer"
+                        >
+                          Batal
+                        </button>
+                        <button
+                          type="button"
+                          disabled={importingFromServer}
+                          onClick={async () => {
+                            setConfirmDriveOverwrite(false);
+                            await onRestoreFromDrive();
+                          }}
+                          className="px-2.5 py-1 rounded bg-[#041E42] hover:bg-[#0A2D5E] text-white font-semibold cursor-pointer"
+                        >
+                          {importingFromServer ? 'Mengimpor...' : 'Ya, Impor dari Drive'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {recoveryMessage && (
+                    <p className="text-[11px] font-medium text-[#041E42]">{recoveryMessage}</p>
+                  )}
+                </div>
+                    )}
                   </div>
                 </div>
-              )}
-
-              {!isPlaceholderData && recoveryMessage && (
-                <p className="text-[11px] font-medium text-emerald-700">{recoveryMessage}</p>
               )}
             </div>
           </div>

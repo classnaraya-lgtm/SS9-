@@ -41,6 +41,7 @@ import {
 } from './utils/partCatalogLookup';
 import {
   ROOT_ADMIN_EMAIL,
+  clearDriveAccessToken,
   getDriveAccessToken,
   provisionViewerEmailPasswordAccount,
   reloadCurrentUser,
@@ -53,18 +54,30 @@ import {
   testFirestoreConnection,
 } from './firebase';
 import {
+  DriveAuthExpiredError,
+  buildLocalBackupFile,
   downloadLocalJsonBackup,
   formatBackupByteSize,
+  importPortalBackupFromServerUrl,
   readBackupFileToSnapshot,
   restoreLatestPortalBackupFromDrive,
+  triggerBrowserBlobDownload,
+  triggerNativeFileShare,
   uploadPortalBackupToDrive,
 } from './services/driveBackup';
+import {
+  WifiHostSessionState,
+  WifiReceiverState,
+  receiveBackupViaWifiCode,
+  startWifiShareHostSession,
+} from './services/wifiShareService';
 import {
   SECTION_SAFE_BYTE_LIMIT,
   buildInitialLocalSeedData,
   createViewerContribution,
   deleteViewerContribution,
   estimateSectionPayloadBytes,
+  fetchLatestPortalMetaOnce,
   normalizePermissions,
   precacheAppShellResources,
   pullPortalSnapshotFromLocalCache,
@@ -200,8 +213,10 @@ function MainPortal() {
   const [importingFromServer, setImportingFromServer] = useState(false);
   const [restoringBackupFile, setRestoringBackupFile] = useState(false);
   const [backupMessage, setBackupMessage] = useState<string | null>(null);
-  const [vectorizingImages, setVectorizingImages] = useState(false);
-  const [vectorMigrationStatus, setVectorMigrationStatus] = useState<string | null>(null);
+  const [pendingShareFile, setPendingShareFile] = useState<File | null>(null);
+  const [wifiShareState, setWifiShareState] = useState<WifiHostSessionState | null>(null);
+  const [wifiReceiveState, setWifiReceiveState] = useState<WifiReceiverState | null>(null);
+  const wifiHostControllerRef = useRef<{ sessionCode: string; stop: () => Promise<void> } | null>(null);
 
   // Online-first RBAC + Offline Cached Session State
   const isOnline = useOnlineStatus();
@@ -225,6 +240,7 @@ function MainPortal() {
   const appShellWarmedRef = useRef<boolean>(false);
   const autoVectorMigratedRef = useRef<boolean>(false);
   const autoServerRecoveredRef = useRef<boolean>(false);
+  const metaConfigSyncedRef = useRef<boolean>(false);
   const connectionTestedRef = useRef<boolean>(false);
 
   const activeSectionRef = useRef<PortalSection<unknown> | null>(null);
@@ -336,16 +352,9 @@ function MainPortal() {
 
   const handleConvertAllImagesToVector = useCallback(
     async (includePresets: boolean) => {
-      setVectorizingImages(true);
-      setVectorMigrationStatus('Memindai & mengonversi gambar ke Vektor SVG...');
       try {
         const rep = await migrateAllStoredImagesToVector({
           includeAssetPresets: includePresets,
-          onProgress: ({ done, total, converted }) => {
-            setVectorMigrationStatus(
-              `Mengonversi gambar ke Vektor SVG (${done}/${total} grup · ${converted} gambar diubah)...`
-            );
-          },
         });
         await hydrateFromLocalStore();
         const currId = activeSectionIdRef.current;
@@ -353,23 +362,13 @@ function MainPortal() {
           const reloaded = await loadLocalSectionById(currId);
           setActiveSection(reloaded);
         }
-        const statusMsg =
-          rep.convertedImages > 0
-            ? `Selesai: ${rep.convertedImages} gambar dikonversi ke Vektor SVG & tersimpan di penyimpanan internal iPad.`
-            : rep.externalizedImages > 0
-            ? `Selesai: ${rep.externalizedImages} gambar SVG dioptimalkan ke penyimpanan hemat RAM iPad.`
-            : 'Semua gambar tersimpan sudah berformat Vektor SVG.';
-        setVectorMigrationStatus(statusMsg);
         if (rep.convertedImages > 0) {
+          const statusMsg = `Selesai: ${rep.convertedImages} gambar dikonversi ke Vektor SVG & tersimpan di penyimpanan internal iPad.`;
           setSyncStatusMessage(statusMsg);
           window.setTimeout(() => setSyncStatusMessage(null), 4000);
         }
-      } catch (err) {
-        setVectorMigrationStatus(
-          err instanceof Error ? err.message : 'Gagal mengonversi gambar ke Vektor SVG.'
-        );
-      } finally {
-        setVectorizingImages(false);
+      } catch {
+        // Silent fallback on automatic background check
       }
     },
     [hydrateFromLocalStore]
@@ -635,6 +634,55 @@ function MainPortal() {
     hydrateFromLocalStore,
   ]);
 
+  // Sync light portalMeta config (e.g., Mac mini server URL) once per online session for already-populated devices
+  useEffect(() => {
+    if (
+      !localHydrated ||
+      localDbLoadError ||
+      isPlaceholderLocalData ||
+      !isOnline ||
+      !isAuthorized ||
+      !authUser?.emailVerified ||
+      metaConfigSyncedRef.current
+    ) {
+      return;
+    }
+    metaConfigSyncedRef.current = true;
+    void fetchLatestPortalMetaOnce().then((remoteMeta) => {
+      if (!remoteMeta) return;
+      const prev = portalMetaRef.current || createInitialPortalMeta(userEmail);
+      const nextMeta: PortalMeta = {
+        ...prev,
+        macMiniServerUrl: remoteMeta.macMiniServerUrl ?? prev.macMiniServerUrl,
+        macMiniServerLabel: remoteMeta.macMiniServerLabel ?? prev.macMiniServerLabel,
+        macMiniAccessToken: remoteMeta.macMiniAccessToken ?? prev.macMiniAccessToken,
+      };
+      if (
+        nextMeta.macMiniServerUrl !== prev.macMiniServerUrl ||
+        nextMeta.macMiniServerLabel !== prev.macMiniServerLabel ||
+        nextMeta.macMiniAccessToken !== prev.macMiniAccessToken
+      ) {
+        setPortalMeta(nextMeta);
+        void saveLocalPortalMeta(nextMeta, false).catch(() => undefined);
+      }
+    });
+  }, [
+    localHydrated,
+    localDbLoadError,
+    isPlaceholderLocalData,
+    isOnline,
+    isAuthorized,
+    authUser?.emailVerified,
+    userEmail,
+  ]);
+
+  // Clean up any active Wi-Fi host signaling session on unmount
+  useEffect(() => {
+    return () => {
+      void wifiHostControllerRef.current?.stop();
+    };
+  }, []);
+
   // Lazy-load ONLY the currently displayed section into RAM and release inactive sections immediately
   useEffect(() => {
     if (!localHydrated || !isAuthorized) return;
@@ -888,6 +936,10 @@ function MainPortal() {
         `Backup penuh berhasil diunggah ke Google Drive (${record.fileName}).`
       );
     } catch (err) {
+      if (err instanceof DriveAuthExpiredError) {
+        clearDriveAccessToken();
+        setHasDriveToken(false);
+      }
       setBackupMessage(
         err instanceof Error ? err.message : 'Gagal mengunggah backup ke Google Drive.'
       );
@@ -912,14 +964,15 @@ function MainPortal() {
 
   const handleDownloadLocalBackup = async () => {
     setBackingUp(true);
+    setBackupMessage('Menyiapkan & mengompres file buku offline (.json.gz)...');
     try {
       const snapshot = await exportLocalSnapshotPayload();
-      const rec = await downloadLocalJsonBackup(snapshot, DEFAULT_LOCAL_IPAD_EMAIL);
+      const rec = await downloadLocalJsonBackup(snapshot, userEmail);
       await appendLocalBackupRecord(rec);
       setBackupMessage(
         `File buku cadangan berhasil disimpan (${rec.fileName} · ${formatBackupByteSize(
           rec.sizeBytes
-        )}). Simpan berkas ini di app Files iPad sebagai buku cadangan.`
+        )}). Simpan berkas ini di app Files perangkat sebagai buku cadangan.`
       );
     } catch (err) {
       setBackupMessage(
@@ -927,6 +980,135 @@ function MainPortal() {
       );
     } finally {
       setBackingUp(false);
+    }
+  };
+
+  const handleShareLocalBackup = async () => {
+    setBackingUp(true);
+    setPendingShareFile(null);
+    setBackupMessage('Menyiapkan berkas .json.gz untuk AirDrop / menu berbagi...');
+    try {
+      const snapshot = await exportLocalSnapshotPayload();
+      const { file, blob, record } = await buildLocalBackupFile(snapshot, userEmail);
+      const outcome = await triggerNativeFileShare(file);
+
+      if (outcome === 'shared') {
+        await appendLocalBackupRecord(record);
+        setBackupMessage(
+          `Berkas "${record.fileName}" (${formatBackupByteSize(
+            record.sizeBytes
+          )}) telah dibagikan lewat AirDrop / Share Sheet.`
+        );
+      } else if (outcome === 'needs_gesture') {
+        setPendingShareFile(file);
+        setBackupMessage(
+          `Berkas "${record.fileName}" siap. Ketuk tombol hijau "Ketuk Sekali Lagi untuk Buka AirDrop" untuk membuka AirDrop.`
+        );
+      } else if (outcome === 'unsupported') {
+        triggerBrowserBlobDownload(blob, record.fileName);
+        await appendLocalBackupRecord(record);
+        setBackupMessage(
+          `Browser ini belum mendukung AirDrop / Share Sheet langsung. Berkas "${record.fileName}" otomatis diunduh agar dapat dikirim manual.`
+        );
+      } else {
+        setBackupMessage('Berbagi via AirDrop / Share Sheet dibatalkan.');
+      }
+    } catch (err) {
+      setBackupMessage(
+        err instanceof Error ? err.message : 'Gagal menyiapkan berkas untuk AirDrop / Share.'
+      );
+    } finally {
+      setBackingUp(false);
+    }
+  };
+
+  const handleRetryPendingShare = async () => {
+    if (!pendingShareFile) return;
+    const target = pendingShareFile;
+    setPendingShareFile(null);
+    const outcome = await triggerNativeFileShare(target);
+    if (outcome === 'shared') {
+      setBackupMessage(`Berkas "${target.name}" berhasil dibagikan lewat AirDrop / Share.`);
+    } else if (outcome === 'unsupported') {
+      triggerBrowserBlobDownload(target, target.name);
+      setBackupMessage(`Menu Share tidak didukung; berkas "${target.name}" disimpan ke perangkat.`);
+    } else if (outcome === 'cancelled') {
+      setBackupMessage('Berbagi via AirDrop / Share Sheet dibatalkan.');
+    }
+  };
+
+  const handleStartWifiShare = async () => {
+    if (!isOnline || !authUser?.emailVerified) {
+      setBackupMessage('Sambungkan ke Wi-Fi / internet terlebih dahulu untuk membuat kode transfer Wi-Fi.');
+      return;
+    }
+    setBackingUp(true);
+    setBackupMessage('Menyiapkan file & membuka kode Wi-Fi 6-digit...');
+    try {
+      if (wifiHostControllerRef.current) {
+        await wifiHostControllerRef.current.stop();
+        wifiHostControllerRef.current = null;
+      }
+      const snapshot = await exportLocalSnapshotPayload();
+      const { file, record } = await buildLocalBackupFile(snapshot, userEmail);
+      const controller = await startWifiShareHostSession({
+        file,
+        hostUid: activeUid,
+        hostEmail: userEmail,
+        adminEmails: activeAdminEmails,
+        onStateChange: (state) => {
+          setWifiShareState(state);
+        },
+      });
+      wifiHostControllerRef.current = controller;
+      setBackupMessage(
+        `Sesi Wi-Fi aktif (${record.fileName} · ${formatBackupByteSize(
+          record.sizeBytes
+        )}). Minta Viewer memasukkan kode ${controller.sessionCode} di halaman Pilih Jenis Unit.`
+      );
+    } catch (err) {
+      setBackupMessage(
+        err instanceof Error ? err.message : 'Gagal membuat sesi kirim lewat Wi-Fi.'
+      );
+    } finally {
+      setBackingUp(false);
+    }
+  };
+
+  const handleStopWifiShare = async () => {
+    if (wifiHostControllerRef.current) {
+      await wifiHostControllerRef.current.stop();
+      wifiHostControllerRef.current = null;
+    }
+    setWifiShareState(null);
+    setBackupMessage('Sesi kirim via Wi-Fi telah ditutup.');
+  };
+
+  const handleSaveMacMiniConfig = async (params: {
+    macMiniServerUrl: string;
+    macMiniServerLabel: string;
+    macMiniAccessToken: string;
+  }) => {
+    const baseMeta = portalMetaRef.current || createInitialPortalMeta(userEmail);
+    const nextMeta: PortalMeta = {
+      ...baseMeta,
+      macMiniServerUrl: params.macMiniServerUrl.trim(),
+      macMiniServerLabel: params.macMiniServerLabel.trim() || 'Server Mac Mini Bengkel',
+      macMiniAccessToken: params.macMiniAccessToken.trim(),
+      updatedBy: userEmail,
+    };
+    setPortalMeta(nextMeta);
+    await saveLocalPortalMeta(nextMeta, false);
+    if (isOnline && effectiveRole === 'editor' && authUser?.emailVerified) {
+      await updatePortalConfig({
+        portalTitle: nextMeta.portalTitle,
+        subtitle: nextMeta.subtitle,
+        vehicles: nextMeta.vehicles,
+        macMiniServerUrl: nextMeta.macMiniServerUrl,
+        macMiniServerLabel: nextMeta.macMiniServerLabel,
+        macMiniAccessToken: nextMeta.macMiniAccessToken,
+        adminEmails: activeAdminEmails,
+      });
     }
   };
 
@@ -942,6 +1124,7 @@ function MainPortal() {
         sections: parsedBook.sections as Record<string, PortalSection<unknown>>,
         contributions: parsedBook.contributions as ViewerContribution[] | undefined,
         fallbackMeta,
+        replaceSections: true,
       });
       await migrateAllStoredImagesToVector({ includeAssetPresets: false });
       await hydrateFromLocalStore();
@@ -959,6 +1142,78 @@ function MainPortal() {
       );
     } finally {
       setRestoringBackupFile(false);
+    }
+  };
+
+  const handleReceiveFromWifiCode = async (code: string) => {
+    if (!isOnline || !authUser?.emailVerified) {
+      setBackupMessage('Perangkat harus tersambung ke Wi-Fi & terautentikasi untuk memakai kode Wi-Fi.');
+      return;
+    }
+    setImportingFromServer(true);
+    setWifiReceiveState(null);
+    setBackupMessage(`Menyambung ke sesi Wi-Fi kode ${code}...`);
+    try {
+      const receivedFile = await receiveBackupViaWifiCode({
+        sessionCode: code,
+        viewerUid: activeUid,
+        viewerEmail: userEmail,
+        onProgress: (state) => {
+          setWifiReceiveState(state);
+        },
+      });
+      await handleRestoreFromJsonFile(receivedFile);
+    } catch (err) {
+      setBackupMessage(
+        err instanceof Error ? err.message : 'Gagal menerima berkas melalui Wi-Fi.'
+      );
+    } finally {
+      setImportingFromServer(false);
+    }
+  };
+
+  const handleRestoreFromMacMini = async (overrideUrl?: string, overrideToken?: string) => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setBackupMessage('Perangkat sedang offline. Sambungkan ke jaringan untuk mengimpor dari Server Mac mini.');
+      return;
+    }
+    const targetUrl = (overrideUrl ?? portalMetaRef.current?.macMiniServerUrl ?? '').trim();
+    const targetToken = (overrideToken ?? portalMetaRef.current?.macMiniAccessToken ?? '').trim();
+    if (!targetUrl) {
+      setBackupMessage('URL Server Mac mini belum diatur. Minta Editor mengisi URL Server di menu Pengaturan.');
+      return;
+    }
+    setImportingFromServer(true);
+    setBackupMessage('Mengunduh file katalog dari Server Mac mini...');
+    try {
+      const { fileName, sizeBytes, snapshot } = await importPortalBackupFromServerUrl({
+        url: targetUrl,
+        accessToken: targetToken,
+      });
+      const fallbackMeta = portalMetaRef.current || createInitialPortalMeta(userEmail);
+      await restoreLocalSnapshotBatch({
+        meta: snapshot.meta as Partial<PortalMeta> | null | undefined,
+        sections: snapshot.sections as Record<string, PortalSection<unknown>>,
+        contributions: snapshot.contributions as ViewerContribution[] | undefined,
+        fallbackMeta,
+        replaceSections: true,
+      });
+      await migrateAllStoredImagesToVector({ includeAssetPresets: false });
+      await hydrateFromLocalStore();
+      if (activeSectionIdRef.current) {
+        setActiveSection(await loadLocalSectionById(activeSectionIdRef.current));
+      }
+      const okMsg = `Impor dari Server Mac mini selesai ("${fileName}" · ${formatBackupByteSize(
+        sizeBytes
+      )} · ${Object.keys(snapshot.sections).length} grup tersimpan offline).`;
+      setBackupMessage(okMsg);
+      setSyncStatusMessage(okMsg);
+    } catch (err) {
+      setBackupMessage(
+        err instanceof Error ? err.message : 'Gagal mengimpor buku dari Server Mac mini.'
+      );
+    } finally {
+      setImportingFromServer(false);
     }
   };
 
@@ -991,6 +1246,7 @@ function MainPortal() {
         sections: snapshot.sections as Record<string, PortalSection<unknown>>,
         contributions: snapshot.contributions as ViewerContribution[] | undefined,
         fallbackMeta,
+        replaceSections: true,
       });
       await migrateAllStoredImagesToVector({ includeAssetPresets: false });
       await hydrateFromLocalStore();
@@ -1004,6 +1260,10 @@ function MainPortal() {
         `Pemulihan dari Google Drive selesai (${Object.keys(snapshot.sections).length} grup tersimpan di perangkat).`
       );
     } catch (err) {
+      if (err instanceof DriveAuthExpiredError) {
+        clearDriveAccessToken();
+        setHasDriveToken(false);
+      }
       setBackupMessage(
         err instanceof Error ? err.message : 'Gagal memulihkan data dari Google Drive.'
       );
@@ -1246,6 +1506,14 @@ function MainPortal() {
   };
 
   const handleSignOut = async () => {
+    if (wifiHostControllerRef.current) {
+      await wifiHostControllerRef.current.stop().catch(() => undefined);
+      wifiHostControllerRef.current = null;
+    }
+    setWifiShareState(null);
+    setWifiReceiveState(null);
+    setPendingShareFile(null);
+    setBackupMessage(null);
     setMyGrant(null);
     setAllGrants([]);
     setGrantChecked(false);
@@ -1253,6 +1521,21 @@ function MainPortal() {
     setExplicitSignOut(true);
     setCachedSession(null);
     setAuthError(null);
+    setUnitGatePassed(false);
+    setSelectedVehicleId('all');
+    setActiveVinFilter('');
+    setSelectedAssemblyId(null);
+    setActiveModule('parts');
+    autoServerRecoveredRef.current = false;
+    metaConfigSyncedRef.current = false;
+    if (typeof window !== 'undefined') {
+      try {
+        window.sessionStorage.removeItem(TAB_NAV_STORAGE_KEY);
+        window.localStorage.removeItem(TAB_NAV_STORAGE_KEY);
+      } catch {
+        // Ignore storage access errors
+      }
+    }
     await saveLocalSession(null, true).catch(() => undefined);
     await signOutPortal().catch(() => undefined);
   };
@@ -1348,6 +1631,7 @@ function MainPortal() {
           portalTitle={effectiveMeta.portalTitle}
           userEmail={userEmail}
           role={effectiveRole}
+          isOnline={isOnline}
           dataLoading={!localHydrated && !portalMeta}
           vehicles={effectiveMeta.vehicles}
           sections={sectionSummaries as unknown as Record<string, PortalSection<unknown>>}
@@ -1372,6 +1656,11 @@ function MainPortal() {
               ? 'Penyimpanan lokal perangkat gagal diakses/sedang sibuk. Coba muat ulang halaman atau pulihkan dari Google Drive / file buku.'
               : backupMessage
           }
+          macMiniServerUrl={effectiveMeta.macMiniServerUrl}
+          macMiniServerLabel={effectiveMeta.macMiniServerLabel}
+          wifiReceiveState={wifiReceiveState}
+          onReceiveFromWifiCode={handleReceiveFromWifiCode}
+          onRestoreFromMacMini={handleRestoreFromMacMini}
           onRestoreFromDrive={effectiveRole === 'editor' ? handleRestoreFromDrive : undefined}
           onRestoreFromJsonFile={handleRestoreFromJsonFile}
         />
@@ -1529,7 +1818,6 @@ function MainPortal() {
               <input
                 type="file"
                 disabled={restoringBackupFile}
-                accept=".json,.gz,.json.gz,application/json,application/gzip,application/x-gzip"
                 onChange={(e) => {
                   const file = e.target.files?.[0];
                   e.target.value = '';
@@ -2010,16 +2298,17 @@ function MainPortal() {
                     accessGrants={allGrants}
                     hasDriveToken={hasDriveToken}
                     backingUp={backingUp}
-                    importingFromServer={importingFromServer}
                     backupMessage={backupMessage}
+                    pendingShareFile={pendingShareFile}
+                    wifiShareState={wifiShareState}
                     onReconnectDriveOAuth={handleReconnectDriveOAuth}
                     onRunManualDriveBackup={executeDriveBackup}
                     onDownloadLocalBackup={handleDownloadLocalBackup}
-                    onRestoreFromJsonFile={handleRestoreFromJsonFile}
-                    onRestoreFromDrive={handleRestoreFromDrive}
-                    onConvertAllImagesToVector={handleConvertAllImagesToVector}
-                    vectorizingImages={vectorizingImages}
-                    vectorMigrationStatus={vectorMigrationStatus}
+                    onShareLocalBackup={handleShareLocalBackup}
+                    onRetryPendingShare={handleRetryPendingShare}
+                    onStartWifiShare={handleStartWifiShare}
+                    onStopWifiShare={handleStopWifiShare}
+                    onSaveMacMiniConfig={handleSaveMacMiniConfig}
                     onSavePortalConfig={async (params) => {
                       await handleSaveMetaLocal(params);
                     }}

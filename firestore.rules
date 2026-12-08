@@ -142,6 +142,9 @@ service cloud.firestore {
         && data.lastBackupDriveFileId is string && data.lastBackupDriveFileId.size() <= 160
         && data.lastBackupFileName is string && data.lastBackupFileName.size() <= 200
         && data.lastBackupBy is string && data.lastBackupBy.size() <= 120
+        && (!('macMiniServerUrl' in data) || (data.macMiniServerUrl is string && data.macMiniServerUrl.size() <= 300))
+        && (!('macMiniServerLabel' in data) || (data.macMiniServerLabel is string && data.macMiniServerLabel.size() <= 80))
+        && (!('macMiniAccessToken' in data) || (data.macMiniAccessToken is string && data.macMiniAccessToken.size() <= 120))
         && data.updatedBy is string && data.updatedBy.size() <= 120
         && isValidAdminEmailList(data.adminEmails)
         && data.createdAt is timestamp
@@ -165,6 +168,22 @@ service cloud.firestore {
         && data.ownerEmail is string && data.ownerEmail.size() >= 3 && data.ownerEmail.size() <= 120
         && data.items is list && data.items.size() <= 200
         && (data.items.size() == 0 || data.items[0] is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWifiShareSession(data) {
+      return data.sessionCode is string && data.sessionCode.size() == 6 && data.sessionCode.matches('^[0-9]{6}$')
+        && isValidId(data.hostUid)
+        && data.hostEmail is string && data.hostEmail.size() >= 3 && data.hostEmail.size() <= 120 && data.hostEmail == data.hostEmail.lower()
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 160
+        && data.fileSizeBytes is number && data.fileSizeBytes >= 0 && data.fileSizeBytes <= 500000000
+        && data.status in ['waiting', 'paired', 'completed', 'cancelled']
+        && data.offerSdp is string && data.offerSdp.size() >= 10 && data.offerSdp.size() <= 20000
+        && (!('answerSdp' in data) || (data.answerSdp is string && data.answerSdp.size() <= 20000))
+        && (!('viewerUid' in data) || isValidId(data.viewerUid))
+        && (!('viewerEmail' in data) || (data.viewerEmail is string && data.viewerEmail.size() <= 120))
+        && isValidAdminEmailList(data.adminEmails)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -272,6 +291,7 @@ service cloud.firestore {
         && incoming().keys().hasOnly([
           'portalTitle', 'subtitle', 'vehicles', 'autoBackupEnabled', 'backupFrequencyHours',
           'lastBackupAt', 'lastBackupDriveFileId', 'lastBackupFileName', 'lastBackupBy',
+          'macMiniServerUrl', 'macMiniServerLabel', 'macMiniAccessToken',
           'updatedBy', 'adminEmails', 'createdAt', 'updatedAt'
         ])
         && isValidPortalMeta(incoming())
@@ -290,6 +310,7 @@ service cloud.firestore {
           'portalTitle', 'subtitle', 'vehicles',
           'autoBackupEnabled', 'backupFrequencyHours', 'lastBackupAt',
           'lastBackupDriveFileId', 'lastBackupFileName', 'lastBackupBy',
+          'macMiniServerUrl', 'macMiniServerLabel', 'macMiniAccessToken',
           'updatedBy', 'adminEmails', 'createdAt', 'updatedAt'
         ])
         && isAuthorizedEditor();
@@ -368,6 +389,57 @@ service cloud.firestore {
         && isEmailVerified()
         && request.auth.uid == userId
         && isAuthorizedViewer();
+    }
+
+    // Collection: wifiShareSessions
+    match /wifiShareSessions/{sessionCode} {
+      allow get: if isValidId(sessionCode)
+        && isAuthorizedViewer();
+
+      allow list: if isEmailVerified()
+        && (
+          callerEmail() == 'classnaraya@gmail.com'
+          || (resource.data.adminEmails is list && callerEmail() in resource.data.adminEmails)
+          || resource.data.hostUid == request.auth.uid
+        );
+
+      allow create: if isValidId(sessionCode)
+        && sessionCode.matches('^[0-9]{6}$')
+        && isEmailVerified()
+        && incoming().keys().hasAll(['sessionCode', 'hostUid', 'hostEmail', 'fileName', 'fileSizeBytes', 'status', 'offerSdp', 'adminEmails', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['sessionCode', 'hostUid', 'hostEmail', 'fileName', 'fileSizeBytes', 'status', 'offerSdp', 'answerSdp', 'viewerUid', 'viewerEmail', 'adminEmails', 'createdAt', 'updatedAt'])
+        && isValidWifiShareSession(incoming())
+        && incoming().sessionCode == sessionCode
+        && incoming().hostUid == request.auth.uid
+        && incoming().hostEmail == callerEmail()
+        && incoming().status == 'waiting'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAuthorizedEditor();
+
+      allow update: if isValidId(sessionCode)
+        && isEmailVerified()
+        && isValidWifiShareSession(incoming())
+        && incoming().sessionCode == existing().sessionCode
+        && incoming().hostUid == existing().hostUid
+        && incoming().hostEmail == existing().hostEmail
+        && incoming().fileName == existing().fileName
+        && incoming().fileSizeBytes == existing().fileSizeBytes
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAuthorizedEditor()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'offerSdp', 'answerSdp', 'viewerUid', 'viewerEmail', 'updatedAt']))
+          || (existing().status == 'waiting'
+            && incoming().status == 'paired'
+            && incoming().viewerUid == request.auth.uid
+            && incoming().viewerEmail == callerEmail()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['answerSdp', 'viewerUid', 'viewerEmail', 'status', 'updatedAt'])
+            && isAuthorizedViewer())
+        );
+
+      allow delete: if isValidId(sessionCode)
+        && isAuthorizedEditor();
     }
   }
 }
