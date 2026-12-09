@@ -180,6 +180,8 @@ export interface ManualEntry {
   imageUrl?: string;
   imageCaption?: string;
   diagrams?: ManualDiagramAttachment[];
+  functionDiagrams?: ManualDiagramAttachment[];
+  overviewDiagrams?: ManualDiagramAttachment[];
   updatedAtIso: string;
 }
 

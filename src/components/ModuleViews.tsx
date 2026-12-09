@@ -142,6 +142,12 @@ function getManualDiagramsList(entry: ManualEntry | null | undefined): ManualDia
   ];
 }
 
+function getManualExtraDiagramsList(
+  list: ManualDiagramAttachment[] | undefined
+): ManualDiagramAttachment[] {
+  return (list || []).filter((d) => d && (d.imageUrl || '').trim());
+}
+
 function isVectorSvgMediaUrl(url: string): boolean {
   const clean = (url || '').trim().toLowerCase();
   return clean.startsWith('data:image/svg+xml') || /\.svg(\?|$)/.test(clean);
@@ -375,6 +381,235 @@ const ManualDiagramZoomLightbox: React.FC<{
   );
 };
 
+const ManualDiagramListEditor: React.FC<{
+  title: string;
+  subtitle: string;
+  items: ManualDiagramAttachment[];
+  uploading: boolean;
+  onChangeItems: React.Dispatch<React.SetStateAction<ManualDiagramAttachment[]>>;
+  onSetUploading: (val: boolean) => void;
+  onSetError: (msg: string | null) => void;
+  onOpenPdfPicker: () => void;
+  captionPlaceholder?: string;
+}> = ({
+  title,
+  subtitle,
+  items,
+  uploading,
+  onChangeItems,
+  onSetUploading,
+  onSetError,
+  onOpenPdfPicker,
+  captionPlaceholder = 'Keterangan gambar (opsional)',
+}) => {
+  const [urlInput, setUrlInput] = useState('');
+
+  const handleUploadFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    if (files.length === 0) return;
+    onSetUploading(true);
+    onSetError(null);
+    try {
+      const added: ManualDiagramAttachment[] = [];
+      for (const file of files) {
+        const url = await compressImageFileToDataUrl(file, {
+          maxSvgDataUrlLength: 60_000_000,
+          targetWebpChars: 750_000,
+        });
+        const cleanName = file.name.replace(/\.[^.]+$/, '').trim();
+        added.push({
+          id: `man_img_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          imageUrl: url,
+          caption: cleanName || undefined,
+        });
+      }
+      onChangeItems((prev) => [...prev, ...added]);
+    } catch (err) {
+      onSetError(
+        err instanceof Error ? err.message : 'Gagal memproses file gambar atau vektor SVG.'
+      );
+    } finally {
+      onSetUploading(false);
+      e.target.value = '';
+    }
+  };
+
+  const handlePasteImage = async (e: React.ClipboardEvent<HTMLInputElement>) => {
+    const clipItems = Array.from(e.clipboardData?.items || []);
+    const imgItem = clipItems.find((it) => it.type.startsWith('image/'));
+    if (!imgItem) return;
+    const file = imgItem.getAsFile();
+    if (!file) return;
+    e.preventDefault();
+    onSetUploading(true);
+    onSetError(null);
+    try {
+      const url = await compressImageFileToDataUrl(file, {
+        maxSvgDataUrlLength: 60_000_000,
+        targetWebpChars: 750_000,
+      });
+      onChangeItems((prev) => [
+        ...prev,
+        {
+          id: `man_img_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          imageUrl: url,
+        },
+      ]);
+    } catch (err) {
+      onSetError(err instanceof Error ? err.message : 'Gagal menempel gambar.');
+    } finally {
+      onSetUploading(false);
+    }
+  };
+
+  const handleAddUrl = () => {
+    const url = urlInput.trim();
+    if (!url) return;
+    onSetError(null);
+    onChangeItems((prev) => [
+      ...prev,
+      {
+        id: `man_img_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        imageUrl: url,
+      },
+    ]);
+    setUrlInput('');
+  };
+
+  const moveItem = (index: number, delta: -1 | 1) => {
+    const nextIdx = index + delta;
+    if (nextIdx < 0 || nextIdx >= items.length) return;
+    onChangeItems((prev) => {
+      const copy = [...prev];
+      const [moved] = copy.splice(index, 1);
+      copy.splice(nextIdx, 0, moved);
+      return copy;
+    });
+  };
+
+  return (
+    <div className="p-3 rounded-lg border border-slate-200 bg-slate-50/75 space-y-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <label className="font-semibold text-slate-800 block">{title}</label>
+          <p className="text-[11px] text-slate-500">{subtitle}</p>
+        </div>
+        <span className="font-mono text-[11px] text-slate-600 font-semibold">
+          {items.length} lampiran
+        </span>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <label className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-slate-300 hover:bg-slate-100 rounded-md font-semibold text-slate-700 cursor-pointer">
+          <Upload className="w-3.5 h-3.5" />
+          <span>{uploading ? 'Memproses...' : 'Unggah Gambar / Vektor SVG'}</span>
+          <input
+            type="file"
+            accept="image/*,.svg"
+            multiple
+            onChange={handleUploadFiles}
+            className="hidden"
+          />
+        </label>
+        <button
+          type="button"
+          onClick={onOpenPdfPicker}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#041E42] hover:bg-[#0A2D5E] text-white rounded-md font-semibold cursor-pointer"
+        >
+          <Layers className="w-3.5 h-3.5" />
+          <span>Ekstrak Vektor / Gambar dari PDF</span>
+        </button>
+      </div>
+
+      <div className="flex gap-2">
+        <input
+          type="text"
+          value={urlInput}
+          onChange={(e) => setUrlInput(e.target.value)}
+          onPaste={handlePasteImage}
+          placeholder="Atau tempel URL eksternal (https://...) / paste gambar dari clipboard"
+          className="flex-1 min-w-0 border border-slate-300 bg-white rounded-md px-2.5 py-1.5 font-mono text-[11px]"
+        />
+        <button
+          type="button"
+          onClick={handleAddUrl}
+          disabled={!urlInput.trim()}
+          className="px-3 py-1.5 rounded-md border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-40 font-semibold text-slate-700 cursor-pointer shrink-0"
+        >
+          Tambah URL
+        </button>
+      </div>
+
+      {items.length > 0 && (
+        <div className="space-y-2 pt-1">
+          {items.map((diag, idx) => (
+            <div
+              key={diag.id}
+              className="p-2 rounded-md border border-slate-200 bg-white flex items-center gap-2.5"
+            >
+              <ManualDiagramThumb
+                imageUrl={diag.imageUrl}
+                alt={diag.caption || `Gambar ${idx + 1}`}
+              />
+              <div className="flex-1 min-w-0 space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-[10px] font-bold text-[#041E42]">
+                    Gambar {idx + 1}
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={idx === 0}
+                      onClick={() => moveItem(idx, -1)}
+                      title="Geser naik"
+                      className="p-1 rounded border border-slate-200 hover:bg-slate-100 disabled:opacity-35 cursor-pointer"
+                    >
+                      <ArrowUp className="w-3 h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={idx === items.length - 1}
+                      onClick={() => moveItem(idx, 1)}
+                      title="Geser turun"
+                      className="p-1 rounded border border-slate-200 hover:bg-slate-100 disabled:opacity-35 cursor-pointer"
+                    >
+                      <ArrowDown className="w-3 h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onChangeItems((prev) => prev.filter((item) => item.id !== diag.id))
+                      }
+                      title="Hapus gambar"
+                      className="p-1 rounded text-red-600 hover:bg-red-50 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+                <input
+                  type="text"
+                  value={diag.caption || ''}
+                  onChange={(e) => {
+                    const nextCap = e.target.value;
+                    onChangeItems((prev) =>
+                      prev.map((item) =>
+                        item.id === diag.id ? { ...item, caption: nextCap } : item
+                      )
+                    );
+                  }}
+                  placeholder={captionPlaceholder}
+                  className="w-full border border-slate-200 rounded px-2 py-1 text-[11px]"
+                />
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
+
 /* 1. WORKSHOP MANUALS */
 export const ManualsView: React.FC<{
   items: ManualEntry[];
@@ -431,12 +666,20 @@ export const ManualsView: React.FC<{
   const [torquesText, setTorquesText] = useState('');
   const [editTab, setEditTab] = useState<'work' | 'function' | 'spec' | 'overview' | 'meta'>('work');
   const [diagramsList, setDiagramsList] = useState<ManualDiagramAttachment[]>([]);
-  const [diagramUrlInput, setDiagramUrlInput] = useState('');
+  const [functionDiagramsList, setFunctionDiagramsList] = useState<ManualDiagramAttachment[]>([]);
+  const [overviewDiagramsList, setOverviewDiagramsList] = useState<ManualDiagramAttachment[]>([]);
   const [diagramUploading, setDiagramUploading] = useState(false);
   const [diagramError, setDiagramError] = useState<string | null>(null);
   const [pdfDiagramPickerOpen, setPdfDiagramPickerOpen] = useState(false);
+  const [pdfDiagramTarget, setPdfDiagramTarget] = useState<'work' | 'function' | 'overview'>('work');
   const [zoomedDiagram, setZoomedDiagram] = useState<{ url: string; caption: string } | null>(null);
   const [resolvedPrintDiagrams, setResolvedPrintDiagrams] = useState<
+    Array<{ url: string; caption?: string }>
+  >([]);
+  const [resolvedFunctionPrintDiagrams, setResolvedFunctionPrintDiagrams] = useState<
+    Array<{ url: string; caption?: string }>
+  >([]);
+  const [resolvedOverviewPrintDiagrams, setResolvedOverviewPrintDiagrams] = useState<
     Array<{ url: string; caption?: string }>
   >([]);
   const [vehicleIds, setVehicleIds] = useState<string[]>([]);
@@ -479,7 +722,15 @@ export const ManualsView: React.FC<{
         m.docCode.toLowerCase().includes(q) ||
         m.steps.some((s) => s.toLowerCase().includes(q)) ||
         m.specialTools.toLowerCase().includes(q) ||
-        getManualDiagramsList(m).some((d) => (d.caption || '').toLowerCase().includes(q))
+        (m.functionDescription || '').toLowerCase().includes(q) ||
+        (m.overview || '').toLowerCase().includes(q) ||
+        getManualDiagramsList(m).some((d) => (d.caption || '').toLowerCase().includes(q)) ||
+        getManualExtraDiagramsList(m.functionDiagrams).some((d) =>
+          (d.caption || '').toLowerCase().includes(q)
+        ) ||
+        getManualExtraDiagramsList(m.overviewDiagrams).some((d) =>
+          (d.caption || '').toLowerCase().includes(q)
+        )
       );
     });
   }, [vehicleFilteredItems, selectedGroupCode, globalQuery]);
@@ -492,7 +743,15 @@ export const ManualsView: React.FC<{
         m.title.toLowerCase().includes(q) ||
         m.docCode.toLowerCase().includes(q) ||
         m.steps.some((s) => s.toLowerCase().includes(q)) ||
-        getManualDiagramsList(m).some((d) => (d.caption || '').toLowerCase().includes(q))
+        (m.functionDescription || '').toLowerCase().includes(q) ||
+        (m.overview || '').toLowerCase().includes(q) ||
+        getManualDiagramsList(m).some((d) => (d.caption || '').toLowerCase().includes(q)) ||
+        getManualExtraDiagramsList(m.functionDiagrams).some((d) =>
+          (d.caption || '').toLowerCase().includes(q)
+        ) ||
+        getManualExtraDiagramsList(m.overviewDiagrams).some((d) =>
+          (d.caption || '').toLowerCase().includes(q)
+        )
     );
   }, [vehicleFilteredItems, globalQuery]);
 
@@ -503,27 +762,44 @@ export const ManualsView: React.FC<{
 
   const active = filtered.find((m) => m.id === selectedId) || filtered[0] || null;
   const activeDiagrams = useMemo(() => getManualDiagramsList(active), [active]);
+  const activeFunctionDiagrams = useMemo(
+    () => getManualExtraDiagramsList(active?.functionDiagrams),
+    [active]
+  );
+  const activeOverviewDiagrams = useMemo(
+    () => getManualExtraDiagramsList(active?.overviewDiagrams),
+    [active]
+  );
 
   useEffect(() => {
-    if (activeDiagrams.length === 0) {
-      setResolvedPrintDiagrams([]);
-      return;
-    }
     let cancelled = false;
-    void Promise.all(
-      activeDiagrams.map(async (d) => ({
-        url: await resolveLocalMediaUrl(d.imageUrl),
-        caption: d.caption,
-      }))
-    ).then((list) => {
+    const resolveList = async (list: ManualDiagramAttachment[]) => {
+      if (list.length === 0) return [];
+      const resolved = await Promise.all(
+        list.map(async (d) => ({
+          url: await resolveLocalMediaUrl(d.imageUrl),
+          caption: d.caption,
+        }))
+      );
+      return resolved.filter((d) => Boolean(d.url));
+    };
+
+    void Promise.all([
+      resolveList(activeDiagrams),
+      resolveList(activeFunctionDiagrams),
+      resolveList(activeOverviewDiagrams),
+    ]).then(([workList, fnList, ovList]) => {
       if (!cancelled) {
-        setResolvedPrintDiagrams(list.filter((d) => Boolean(d.url)));
+        setResolvedPrintDiagrams(workList);
+        setResolvedFunctionPrintDiagrams(fnList);
+        setResolvedOverviewPrintDiagrams(ovList);
       }
     });
+
     return () => {
       cancelled = true;
     };
-  }, [activeDiagrams]);
+  }, [activeDiagrams, activeFunctionDiagrams, activeOverviewDiagrams]);
 
   const parsedTools = useMemo(() => {
     if (!active?.specialTools?.trim()) return [];
@@ -565,96 +841,20 @@ export const ManualsView: React.FC<{
     );
     setEditTab(initialTab || (entry ? wsmTab : 'meta'));
     setDiagramsList(getManualDiagramsList(entry));
-    setDiagramUrlInput('');
+    setFunctionDiagramsList(getManualExtraDiagramsList(entry?.functionDiagrams));
+    setOverviewDiagramsList(getManualExtraDiagramsList(entry?.overviewDiagrams));
     setDiagramError(null);
     setPdfDiagramPickerOpen(false);
+    setPdfDiagramTarget('work');
     setVehicleIds(entry?.vehicleIds || (selectedVehicleId !== 'all' ? [selectedVehicleId] : []));
     setIncludeVinsText(formatVinListInput(entry?.includeVins));
     setExcludeVinsText(formatVinListInput(entry?.excludeVins));
     setModalOpen(true);
   };
 
-  const handleUploadDiagramFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files || []);
-    if (files.length === 0) return;
-    setDiagramUploading(true);
-    setDiagramError(null);
-    try {
-      const added: ManualDiagramAttachment[] = [];
-      for (const file of files) {
-        const url = await compressImageFileToDataUrl(file, {
-          maxSvgDataUrlLength: 60_000_000,
-          targetWebpChars: 750_000,
-        });
-        const cleanName = file.name.replace(/\.[^.]+$/, '').trim();
-        added.push({
-          id: `man_img_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-          imageUrl: url,
-          caption: cleanName || undefined,
-        });
-      }
-      setDiagramsList((prev) => [...prev, ...added]);
-    } catch (err) {
-      setDiagramError(
-        err instanceof Error ? err.message : 'Gagal memproses file gambar atau vektor SVG.'
-      );
-    } finally {
-      setDiagramUploading(false);
-      e.target.value = '';
-    }
-  };
-
-  const handlePasteDiagramImage = async (e: React.ClipboardEvent<HTMLInputElement>) => {
-    const clipItems = Array.from(e.clipboardData?.items || []);
-    const imgItem = clipItems.find((it) => it.type.startsWith('image/'));
-    if (!imgItem) return;
-    const file = imgItem.getAsFile();
-    if (!file) return;
-    e.preventDefault();
-    setDiagramUploading(true);
-    setDiagramError(null);
-    try {
-      const url = await compressImageFileToDataUrl(file, {
-        maxSvgDataUrlLength: 60_000_000,
-        targetWebpChars: 750_000,
-      });
-      setDiagramsList((prev) => [
-        ...prev,
-        {
-          id: `man_img_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-          imageUrl: url,
-        },
-      ]);
-    } catch (err) {
-      setDiagramError(err instanceof Error ? err.message : 'Gagal menempel gambar.');
-    } finally {
-      setDiagramUploading(false);
-    }
-  };
-
-  const handleAddDiagramUrl = () => {
-    const url = diagramUrlInput.trim();
-    if (!url) return;
-    setDiagramError(null);
-    setDiagramsList((prev) => [
-      ...prev,
-      {
-        id: `man_img_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-        imageUrl: url,
-      },
-    ]);
-    setDiagramUrlInput('');
-  };
-
-  const moveDiagramItem = (index: number, delta: -1 | 1) => {
-    const nextIdx = index + delta;
-    if (nextIdx < 0 || nextIdx >= diagramsList.length) return;
-    setDiagramsList((prev) => {
-      const copy = [...prev];
-      const [moved] = copy.splice(index, 1);
-      copy.splice(nextIdx, 0, moved);
-      return copy;
-    });
+  const openPdfPickerFor = (target: 'work' | 'function' | 'overview') => {
+    setPdfDiagramTarget(target);
+    setPdfDiagramPickerOpen(true);
   };
 
   const parseBulkTorqueText = (raw: string) =>
@@ -688,13 +888,18 @@ export const ManualsView: React.FC<{
           note: t.note.trim(),
         }))
         .filter((t) => t.component || t.spec || t.note);
-      const cleanedDiagrams: ManualDiagramAttachment[] = diagramsList
-        .filter((d) => (d.imageUrl || '').trim())
-        .map((d) => ({
-          id: d.id,
-          imageUrl: d.imageUrl.trim(),
-          caption: (d.caption || '').trim() || undefined,
-        }));
+      const sanitizeDiagrams = (list: ManualDiagramAttachment[]): ManualDiagramAttachment[] =>
+        list
+          .filter((d) => (d.imageUrl || '').trim())
+          .map((d) => ({
+            id: d.id,
+            imageUrl: d.imageUrl.trim(),
+            caption: (d.caption || '').trim() || undefined,
+          }));
+
+      const cleanedDiagrams = sanitizeDiagrams(diagramsList);
+      const cleanedFunctionDiagrams = sanitizeDiagrams(functionDiagramsList);
+      const cleanedOverviewDiagrams = sanitizeDiagrams(overviewDiagramsList);
 
       const record: ManualEntry = {
         id: editing?.id || `man_${Date.now()}`,
@@ -711,6 +916,8 @@ export const ManualsView: React.FC<{
         steps,
         torques,
         diagrams: cleanedDiagrams,
+        functionDiagrams: cleanedFunctionDiagrams,
+        overviewDiagrams: cleanedOverviewDiagrams,
         imageUrl: cleanedDiagrams[0]?.imageUrl || '',
         imageCaption: cleanedDiagrams[0]?.caption || '',
         updatedAtIso: new Date().toISOString(),
@@ -916,7 +1123,12 @@ export const ManualsView: React.FC<{
                             label: t.component,
                             value: [t.spec, t.note].filter(Boolean).join(' — '),
                           })),
-                          diagrams: resolvedPrintDiagrams,
+                          diagrams:
+                            wsmTab === 'function'
+                              ? resolvedFunctionPrintDiagrams
+                              : wsmTab === 'overview'
+                              ? resolvedOverviewPrintDiagrams
+                              : resolvedPrintDiagrams,
                         };
                         triggerPortalPrint(() => setPrintPreviewDoc(doc));
                       }}
@@ -1170,6 +1382,31 @@ export const ManualsView: React.FC<{
                     {active.functionDescription?.trim() ||
                       `Prosedur ${active.docCode} (${active.title}) berada pada Main Group ${active.groupCode} — ${currentGroupDef.title}. Gunakan panel Work description untuk urutan pembongkaran, pemasangan, dan pemeriksaan sesuai standar bengkel, serta tab Specification untuk referensi torsi dan special tools.`}
                   </div>
+
+                  {activeFunctionDiagrams.length > 0 && (
+                    <div className="space-y-3">
+                      <h4 className="text-sm font-bold text-slate-900">
+                        Gambar &amp; Ilustrasi Cara Kerja ({activeFunctionDiagrams.length})
+                      </h4>
+                      <div
+                        className={`grid gap-4 ${
+                          activeFunctionDiagrams.length > 1
+                            ? 'grid-cols-1 lg:grid-cols-2'
+                            : 'grid-cols-1'
+                        }`}
+                      >
+                        {activeFunctionDiagrams.map((diag, idx) => (
+                          <ManualDiagramCard
+                            key={diag.id || idx}
+                            diagram={diag}
+                            index={idx}
+                            fallbackTitle={`${active.title} — Function Description`}
+                            onZoom={(url, caption) => setZoomedDiagram({ url, caption })}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1299,6 +1536,31 @@ export const ManualsView: React.FC<{
                     {active.overview?.trim() ||
                       `Dokumen WSM ini mencakup ${active.steps.length} langkah kerja standar dan ${active.torques.length} spesifikasi pengencangan torsi untuk komponen pada grup ${active.groupCode} (${currentGroupDef.title}).`}
                   </div>
+
+                  {activeOverviewDiagrams.length > 0 && (
+                    <div className="space-y-3">
+                      <h4 className="text-sm font-bold text-slate-900">
+                        Gambar &amp; Ilustrasi Overview ({activeOverviewDiagrams.length})
+                      </h4>
+                      <div
+                        className={`grid gap-4 ${
+                          activeOverviewDiagrams.length > 1
+                            ? 'grid-cols-1 lg:grid-cols-2'
+                            : 'grid-cols-1'
+                        }`}
+                      >
+                        {activeOverviewDiagrams.map((diag, idx) => (
+                          <ManualDiagramCard
+                            key={diag.id || idx}
+                            diagram={diag}
+                            index={idx}
+                            fallbackTitle={`${active.title} — Overview`}
+                            onZoom={(url, caption) => setZoomedDiagram({ url, caption })}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -1337,12 +1599,18 @@ export const ManualsView: React.FC<{
                     key: 'work',
                     label: `Work Description${diagramsList.length > 0 ? ` (${diagramsList.length} gbr)` : ''}`,
                   },
-                  { key: 'function', label: 'Function Description' },
+                  {
+                    key: 'function',
+                    label: `Function Description${functionDiagramsList.length > 0 ? ` (${functionDiagramsList.length} gbr)` : ''}`,
+                  },
                   {
                     key: 'spec',
                     label: `Specification (${torqueBulkMode ? parseBulkTorqueText(torquesText).length : torqueRows.length})`,
                   },
-                  { key: 'overview', label: 'Overview' },
+                  {
+                    key: 'overview',
+                    label: `Overview${overviewDiagramsList.length > 0 ? ` (${overviewDiagramsList.length} gbr)` : ''}`,
+                  },
                 ] as const
               ).map((tab) => {
                 const isActive = editTab === tab.key;
@@ -1444,131 +1712,17 @@ export const ManualsView: React.FC<{
                     </div>
 
                     {/* Gambar & Diagram Vektor SVG / Foto Shop Manual */}
-                    <div className="p-3 rounded-lg border border-slate-200 bg-slate-50/75 space-y-2.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <label className="font-semibold text-slate-800 block">
-                            Gambar &amp; Diagram Prosedur (Vektor SVG / Foto)
-                          </label>
-                          <p className="text-[11px] text-slate-500">
-                            Unggah file SVG/gambar, atau ekstrak langsung ilustrasi vektor dari file PDF Shop Manual.
-                          </p>
-                        </div>
-                        <span className="font-mono text-[11px] text-slate-600 font-semibold">
-                          {diagramsList.length} lampiran
-                        </span>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-2">
-                        <label className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-slate-300 hover:bg-slate-100 rounded-md font-semibold text-slate-700 cursor-pointer">
-                          <Upload className="w-3.5 h-3.5" />
-                          <span>{diagramUploading ? 'Memproses...' : 'Unggah Gambar / Vektor SVG'}</span>
-                          <input
-                            type="file"
-                            accept="image/*,.svg"
-                            multiple
-                            onChange={handleUploadDiagramFiles}
-                            className="hidden"
-                          />
-                        </label>
-                        <button
-                          type="button"
-                          onClick={() => setPdfDiagramPickerOpen(true)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#041E42] hover:bg-[#0A2D5E] text-white rounded-md font-semibold cursor-pointer"
-                        >
-                          <Layers className="w-3.5 h-3.5" />
-                          <span>Ekstrak Vektor / Gambar dari PDF</span>
-                        </button>
-                      </div>
-
-                      <div className="flex gap-2">
-                        <input
-                          type="text"
-                          value={diagramUrlInput}
-                          onChange={(e) => setDiagramUrlInput(e.target.value)}
-                          onPaste={handlePasteDiagramImage}
-                          placeholder="Atau tempel URL eksternal (https://...) / paste gambar dari clipboard"
-                          className="flex-1 min-w-0 border border-slate-300 bg-white rounded-md px-2.5 py-1.5 font-mono text-[11px]"
-                        />
-                        <button
-                          type="button"
-                          onClick={handleAddDiagramUrl}
-                          disabled={!diagramUrlInput.trim()}
-                          className="px-3 py-1.5 rounded-md border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-40 font-semibold text-slate-700 cursor-pointer shrink-0"
-                        >
-                          Tambah URL
-                        </button>
-                      </div>
-
-                      {diagramsList.length > 0 && (
-                        <div className="space-y-2 pt-1">
-                          {diagramsList.map((diag, idx) => (
-                            <div
-                              key={diag.id}
-                              className="p-2 rounded-md border border-slate-200 bg-white flex items-center gap-2.5"
-                            >
-                              <ManualDiagramThumb
-                                imageUrl={diag.imageUrl}
-                                alt={diag.caption || `Gambar ${idx + 1}`}
-                              />
-                              <div className="flex-1 min-w-0 space-y-1">
-                                <div className="flex items-center justify-between gap-2">
-                                  <span className="font-mono text-[10px] font-bold text-[#041E42]">
-                                    Gambar {idx + 1}
-                                  </span>
-                                  <div className="flex items-center gap-1">
-                                    <button
-                                      type="button"
-                                      disabled={idx === 0}
-                                      onClick={() => moveDiagramItem(idx, -1)}
-                                      title="Geser naik"
-                                      className="p-1 rounded border border-slate-200 hover:bg-slate-100 disabled:opacity-35 cursor-pointer"
-                                    >
-                                      <ArrowUp className="w-3 h-3" />
-                                    </button>
-                                    <button
-                                      type="button"
-                                      disabled={idx === diagramsList.length - 1}
-                                      onClick={() => moveDiagramItem(idx, 1)}
-                                      title="Geser turun"
-                                      className="p-1 rounded border border-slate-200 hover:bg-slate-100 disabled:opacity-35 cursor-pointer"
-                                    >
-                                      <ArrowDown className="w-3 h-3" />
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setDiagramsList((prev) =>
-                                          prev.filter((item) => item.id !== diag.id)
-                                        )
-                                      }
-                                      title="Hapus gambar"
-                                      className="p-1 rounded text-red-600 hover:bg-red-50 cursor-pointer"
-                                    >
-                                      <Trash2 className="w-3.5 h-3.5" />
-                                    </button>
-                                  </div>
-                                </div>
-                                <input
-                                  type="text"
-                                  value={diag.caption || ''}
-                                  onChange={(e) => {
-                                    const nextCap = e.target.value;
-                                    setDiagramsList((prev) =>
-                                      prev.map((item) =>
-                                        item.id === diag.id ? { ...item, caption: nextCap } : item
-                                      )
-                                    );
-                                  }}
-                                  placeholder="Keterangan gambar (mis. Urutan pengencangan baut cylinder head)"
-                                  className="w-full border border-slate-200 rounded px-2 py-1 text-[11px]"
-                                />
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
+                    <ManualDiagramListEditor
+                      title="Gambar & Diagram Prosedur (Vektor SVG / Foto)"
+                      subtitle="Unggah file SVG/gambar, atau ekstrak langsung ilustrasi vektor dari file PDF Shop Manual."
+                      items={diagramsList}
+                      uploading={diagramUploading}
+                      onChangeItems={setDiagramsList}
+                      onSetUploading={setDiagramUploading}
+                      onSetError={setDiagramError}
+                      onOpenPdfPicker={() => openPdfPickerFor('work')}
+                      captionPlaceholder="Keterangan gambar (mis. Urutan pengencangan baut cylinder head)"
+                    />
 
                     <div>
                       <label className="block font-semibold text-slate-700 mb-1">
@@ -1587,19 +1741,33 @@ export const ManualsView: React.FC<{
 
                 {/* TAB: FUNCTION DESCRIPTION */}
                 {editTab === 'function' && (
-                  <div className="space-y-2">
-                    <label className="block font-semibold text-slate-800">
-                      Function Description — Cara Kerja Sistem &amp; Komponen
-                    </label>
-                    <p className="text-[11px] text-slate-500">
-                      Jelaskan prinsip kerja komponen, aliran fluida/udara/sinyal, dan logika sistem.
-                    </p>
-                    <textarea
-                      rows={12}
-                      value={functionDescInput}
-                      onChange={(e) => setFunctionDescInput(e.target.value)}
-                      placeholder="Tuliskan penjelasan cara kerja sistem secara lengkap..."
-                      className="w-full border border-slate-300 rounded-md px-3 py-2.5 text-xs leading-relaxed"
+                  <div className="space-y-4">
+                    <div className="space-y-2">
+                      <label className="block font-semibold text-slate-800">
+                        Function Description — Cara Kerja Sistem &amp; Komponen
+                      </label>
+                      <p className="text-[11px] text-slate-500">
+                        Jelaskan prinsip kerja komponen, aliran fluida/udara/sinyal, dan logika sistem.
+                      </p>
+                      <textarea
+                        rows={9}
+                        value={functionDescInput}
+                        onChange={(e) => setFunctionDescInput(e.target.value)}
+                        placeholder="Tuliskan penjelasan cara kerja sistem secara lengkap..."
+                        className="w-full border border-slate-300 rounded-md px-3 py-2.5 text-xs leading-relaxed"
+                      />
+                    </div>
+
+                    <ManualDiagramListEditor
+                      title="Gambar & Skema Function Description (Vektor SVG / Foto)"
+                      subtitle="Tambahkan diagram aliran sistem, skema kerja, atau ilustrasi vektor dari file PDF Shop Manual."
+                      items={functionDiagramsList}
+                      uploading={diagramUploading}
+                      onChangeItems={setFunctionDiagramsList}
+                      onSetUploading={setDiagramUploading}
+                      onSetError={setDiagramError}
+                      onOpenPdfPicker={() => openPdfPickerFor('function')}
+                      captionPlaceholder="Keterangan gambar (mis. Skema aliran fluida atau prinsip kerja katup)"
                     />
                   </div>
                 )}
@@ -1742,19 +1910,33 @@ export const ManualsView: React.FC<{
 
                 {/* TAB: OVERVIEW */}
                 {editTab === 'overview' && (
-                  <div className="space-y-2">
-                    <label className="block font-semibold text-slate-800">
-                      Overview — Ringkasan &amp; Ruang Lingkup Dokumen
-                    </label>
-                    <p className="text-[11px] text-slate-500">
-                      Ringkasan isi dokumen, varian yang tercakup, atau catatan umum bengkel.
-                    </p>
-                    <textarea
-                      rows={10}
-                      value={overviewInput}
-                      onChange={(e) => setOverviewInput(e.target.value)}
-                      placeholder="Ringkasan ruang lingkup dokumen manual..."
-                      className="w-full border border-slate-300 rounded-md px-3 py-2.5 text-xs leading-relaxed"
+                  <div className="space-y-4">
+                    <div className="space-y-2">
+                      <label className="block font-semibold text-slate-800">
+                        Overview — Ringkasan &amp; Ruang Lingkup Dokumen
+                      </label>
+                      <p className="text-[11px] text-slate-500">
+                        Ringkasan isi dokumen, varian yang tercakup, atau catatan umum bengkel.
+                      </p>
+                      <textarea
+                        rows={8}
+                        value={overviewInput}
+                        onChange={(e) => setOverviewInput(e.target.value)}
+                        placeholder="Ringkasan ruang lingkup dokumen manual..."
+                        className="w-full border border-slate-300 rounded-md px-3 py-2.5 text-xs leading-relaxed"
+                      />
+                    </div>
+
+                    <ManualDiagramListEditor
+                      title="Gambar & Ilustrasi Overview (Vektor SVG / Foto)"
+                      subtitle="Tambahkan gambar ikhtisar komponen, lokasi unit, atau ilustrasi vektor dari file PDF."
+                      items={overviewDiagramsList}
+                      uploading={diagramUploading}
+                      onChangeItems={setOverviewDiagramsList}
+                      onSetUploading={setDiagramUploading}
+                      onSetError={setDiagramError}
+                      onOpenPdfPicker={() => openPdfPickerFor('overview')}
+                      captionPlaceholder="Keterangan gambar (mis. Lokasi komponen pada sasis atau ikhtisar unit)"
                     />
                   </div>
                 )}
@@ -1790,14 +1972,18 @@ export const ManualsView: React.FC<{
         open={pdfDiagramPickerOpen}
         onClose={() => setPdfDiagramPickerOpen(false)}
         onAddDiagram={({ imageUrl, caption }) => {
-          setDiagramsList((prev) => [
-            ...prev,
-            {
-              id: `man_img_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-              imageUrl,
-              caption,
-            },
-          ]);
+          const item: ManualDiagramAttachment = {
+            id: `man_img_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+            imageUrl,
+            caption,
+          };
+          if (pdfDiagramTarget === 'function') {
+            setFunctionDiagramsList((prev) => [...prev, item]);
+          } else if (pdfDiagramTarget === 'overview') {
+            setOverviewDiagramsList((prev) => [...prev, item]);
+          } else {
+            setDiagramsList((prev) => [...prev, item]);
+          }
         }}
       />
 
