@@ -82,6 +82,7 @@ export interface PortalMeta {
   portalTitle: string;
   subtitle: string;
   vehicles: VehicleModel[];
+  mainGroups?: MainGroupDef[];
   autoBackupEnabled: boolean;
   backupFrequencyHours: number;
   lastBackupAt: string;
@@ -156,6 +157,12 @@ export interface TorqueSpec {
   note: string;
 }
 
+export interface ManualDiagramAttachment {
+  id: string;
+  imageUrl: string;
+  caption?: string;
+}
+
 export interface ManualEntry {
   id: string;
   docCode: string;
@@ -170,6 +177,9 @@ export interface ManualEntry {
   overview?: string;
   steps: string[];
   torques: TorqueSpec[];
+  imageUrl?: string;
+  imageCaption?: string;
+  diagrams?: ManualDiagramAttachment[];
   updatedAtIso: string;
 }
 

@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
   BookOpen,
   CalendarClock,
   Car,
@@ -13,6 +15,8 @@ import {
   Edit3,
   FileSpreadsheet,
   FileText,
+  Image as ImageIcon,
+  Layers,
   Maximize2,
   MessageSquarePlus,
   Plus,
@@ -27,6 +31,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { CsvImportModal } from './CsvImportModal';
+import { ManualPdfDiagramPickerModal } from './ManualPdfDiagramPickerModal';
 import { PrintPreviewModal } from './PrintPreviewModal';
 import { VinScopeInputs } from './VinScopeInputs';
 import {
@@ -45,7 +50,10 @@ import {
   compressImageFileToDataUrl,
   estimateSectionPayloadBytes,
 } from '../services/portalService';
-import { LOCAL_SECTION_SAFE_BYTE_LIMIT } from '../services/localPortalStore';
+import {
+  LOCAL_SECTION_SAFE_BYTE_LIMIT,
+  resolveLocalMediaUrl,
+} from '../services/localPortalStore';
 import {
   PartCatalogMatch,
   formatPartNumberListInput,
@@ -64,7 +72,9 @@ import {
   ContentModuleKey,
   FaultCodeEntry,
   FlatRateEntry,
+  MainGroupDef,
   MaintenanceSchedule,
+  ManualDiagramAttachment,
   ManualEntry,
   PickListItem,
   ServiceBulletin,
@@ -117,10 +127,260 @@ const VehicleTagsPicker: React.FC<{
   );
 };
 
+function getManualDiagramsList(entry: ManualEntry | null | undefined): ManualDiagramAttachment[] {
+  if (!entry) return [];
+  const list = (entry.diagrams || []).filter((d) => d && (d.imageUrl || '').trim());
+  if (list.length > 0) return list;
+  const legacyUrl = (entry.imageUrl || '').trim();
+  if (!legacyUrl) return [];
+  return [
+    {
+      id: `man_img_legacy_${entry.id}`,
+      imageUrl: legacyUrl,
+      caption: (entry.imageCaption || '').trim() || undefined,
+    },
+  ];
+}
+
+function isVectorSvgMediaUrl(url: string): boolean {
+  const clean = (url || '').trim().toLowerCase();
+  return clean.startsWith('data:image/svg+xml') || /\.svg(\?|$)/.test(clean);
+}
+
+const ManualDiagramThumb: React.FC<{ imageUrl: string; alt: string }> = ({ imageUrl, alt }) => {
+  const resolved = useResolvedMediaUrl(imageUrl);
+  const isSvg = isVectorSvgMediaUrl(resolved || imageUrl);
+  return (
+    <div className="relative w-24 h-16 rounded border border-slate-200 bg-white overflow-hidden shrink-0 flex items-center justify-center">
+      {resolved ? (
+        <img
+          src={resolved}
+          alt={alt}
+          referrerPolicy="no-referrer"
+          className="w-full h-full object-contain"
+        />
+      ) : (
+        <ImageIcon className="w-4 h-4 text-slate-400" />
+      )}
+      <span className="absolute bottom-0.5 right-0.5 px-1 py-0.2 rounded bg-slate-900/75 text-white text-[9px] font-mono leading-tight">
+        {isSvg ? 'SVG' : 'IMG'}
+      </span>
+    </div>
+  );
+};
+
+const ManualDiagramCard: React.FC<{
+  diagram: ManualDiagramAttachment;
+  index: number;
+  fallbackTitle: string;
+  onZoom: (resolvedUrl: string, caption: string) => void;
+}> = ({ diagram, index, fallbackTitle, onZoom }) => {
+  const resolved = useResolvedMediaUrl(diagram.imageUrl);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [resolved]);
+
+  const captionText = (diagram.caption || '').trim();
+  const isSvg = isVectorSvgMediaUrl(resolved || diagram.imageUrl);
+
+  return (
+    <div className="border border-slate-200 rounded-lg overflow-hidden bg-white shadow-xs">
+      <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2 text-xs">
+        <div className="min-w-0 flex items-center gap-2">
+          <span className="font-mono font-bold text-[#041E42] bg-white border border-slate-200 px-1.5 py-0.5 rounded text-[11px] shrink-0">
+            Gambar {index + 1}
+          </span>
+          <span className="px-1.5 py-0.5 rounded bg-[#041E42]/10 text-[#041E42] font-semibold text-[10px] shrink-0">
+            {isSvg ? 'Vektor SVG' : 'Gambar'}
+          </span>
+          {captionText && (
+            <span className="text-slate-700 font-medium truncate">{captionText}</span>
+          )}
+        </div>
+        {resolved && !failed && (
+          <button
+            type="button"
+            onClick={() => onZoom(resolved, captionText || `${fallbackTitle} — Gambar ${index + 1}`)}
+            className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 text-[11px] font-semibold text-slate-700 cursor-pointer shrink-0 no-print"
+          >
+            <ZoomIn className="w-3 h-3" />
+            <span>Zoom</span>
+          </button>
+        )}
+      </div>
+
+      {failed ? (
+        <div className="p-6 text-center text-xs text-slate-500 bg-slate-50">
+          <ImageIcon className="w-6 h-6 text-slate-400 mx-auto mb-1" />
+          <span>Gambar tidak dapat dimuat.</span>
+        </div>
+      ) : (
+        <button
+          type="button"
+          onClick={() => {
+            if (resolved) {
+              onZoom(resolved, captionText || `${fallbackTitle} — Gambar ${index + 1}`);
+            }
+          }}
+          title="Klik untuk memperbesar diagram"
+          className="w-full p-3 bg-white flex items-center justify-center cursor-zoom-in hover:bg-slate-50/40 transition-colors"
+        >
+          <img
+            src={resolved || undefined}
+            alt={captionText || `${fallbackTitle} — Gambar ${index + 1}`}
+            referrerPolicy="no-referrer"
+            onError={() => setFailed(true)}
+            className="max-h-[420px] w-auto max-w-full object-contain print-diagram-img"
+          />
+        </button>
+      )}
+    </div>
+  );
+};
+
+const ManualDiagramZoomLightbox: React.FC<{
+  target: { url: string; caption: string } | null;
+  onClose: () => void;
+}> = ({ target, onClose }) => {
+  const [baseSize, setBaseSize] = useState<{ width: number; height: number } | null>(null);
+  const {
+    zoom,
+    isPinching,
+    scrollContainerRef,
+    zoomIn,
+    zoomOut,
+    resetZoom,
+  } = usePinchZoom({ minZoom: 1, maxZoom: 8, resetKey: target?.url || '' });
+
+  useEffect(() => {
+    setBaseSize(null);
+  }, [target?.url]);
+
+  if (!target) return null;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-slate-900/80 flex items-center justify-center p-2 sm:p-4 no-print"
+      onClick={onClose}
+    >
+      <div
+        className="bg-white border border-slate-200 rounded-xl w-full max-w-5xl h-[88vh] flex flex-col overflow-hidden shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="px-4 py-2.5 bg-[#041E42] text-white flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <div className="min-w-0">
+            <h4 className="text-xs sm:text-sm font-bold truncate">{target.caption}</h4>
+            <p className="text-[11px] text-slate-300">
+              Cubit layar (pinch) atau gunakan tombol +/- untuk memperbesar detail vektor
+            </p>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex items-center gap-0.5 bg-white/10 border border-white/20 rounded px-1 py-0.5">
+              <button
+                type="button"
+                onClick={zoomOut}
+                title="Perkecil"
+                className="p-1 rounded hover:bg-white/15 text-white cursor-pointer"
+              >
+                <ZoomOut className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={resetZoom}
+                title="Reset Zoom"
+                className="p-1 rounded hover:bg-white/15 text-white cursor-pointer"
+              >
+                <Maximize2 className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={zoomIn}
+                title="Perbesar"
+                className="p-1 rounded hover:bg-white/15 text-white cursor-pointer"
+              >
+                <ZoomIn className="w-3.5 h-3.5" />
+              </button>
+              <span className="font-mono text-[11px] text-white px-1.5 tabular-nums">
+                {Math.round(zoom * 100)}%
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Tutup pratinjau gambar"
+              className="p-1.5 rounded text-slate-200 hover:bg-white/10 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        <div
+          ref={scrollContainerRef}
+          style={{ touchAction: 'pan-x pan-y' }}
+          className="flex-1 min-h-0 overflow-auto p-4 bg-slate-100 select-none"
+        >
+          <div
+            style={
+              zoom !== 1 && baseSize
+                ? {
+                    width: `${baseSize.width * zoom}px`,
+                    height: `${baseSize.height * zoom}px`,
+                  }
+                : undefined
+            }
+            className={`relative mx-auto ${zoom !== 1 && baseSize ? '' : 'w-full'}`}
+          >
+            <div
+              style={
+                zoom !== 1 && baseSize
+                  ? isPinching
+                    ? {
+                        width: `${baseSize.width}px`,
+                        height: `${baseSize.height}px`,
+                        transform: `scale(${zoom})`,
+                        transformOrigin: '0 0',
+                      }
+                    : {
+                        width: `${baseSize.width * zoom}px`,
+                        height: `${baseSize.height * zoom}px`,
+                      }
+                  : undefined
+              }
+            >
+              <img
+                src={target.url}
+                alt={target.caption}
+                referrerPolicy="no-referrer"
+                draggable={false}
+                onLoad={(e) => {
+                  if (zoom !== 1 && baseSize !== null) return;
+                  const w = e.currentTarget.clientWidth;
+                  const h = e.currentTarget.clientHeight;
+                  if (w > 0 && h > 0) setBaseSize({ width: w, height: h });
+                }}
+                className={
+                  zoom !== 1 && baseSize
+                    ? 'w-full h-full block rounded border border-slate-200 bg-white select-none'
+                    : 'max-h-[74vh] w-auto max-w-full mx-auto block rounded border border-slate-200 bg-white select-none'
+                }
+              />
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
 /* 1. WORKSHOP MANUALS */
 export const ManualsView: React.FC<{
   items: ManualEntry[];
   vehicles?: VehicleModel[];
+  mainGroups?: MainGroupDef[];
+  onSaveMainGroups?: (nextGroups: MainGroupDef[]) => Promise<void>;
   selectedVehicleId: string;
   activeVin?: string;
   globalQuery: string;
@@ -128,10 +388,25 @@ export const ManualsView: React.FC<{
   canPrintExport: boolean;
   onSave: (next: ManualEntry[]) => Promise<void>;
   openTreeSignal?: number;
-}> = ({ items, vehicles = [], selectedVehicleId, activeVin = '', globalQuery, canEdit, canPrintExport, onSave, openTreeSignal = 0 }) => {
-  const [selectedGroupCode, setSelectedGroupCode] = useState<string>('01');
+}> = ({ items, vehicles = [], mainGroups, onSaveMainGroups, selectedVehicleId, activeVin = '', globalQuery, canEdit, canPrintExport, onSave, openTreeSignal = 0 }) => {
+  const activeMainGroups = useMemo(
+    () => (mainGroups && mainGroups.length > 0 ? mainGroups : SCANIA_MAIN_GROUPS),
+    [mainGroups]
+  );
+  const [selectedGroupCode, setSelectedGroupCode] = useState<string>(
+    () => activeMainGroups[1]?.code || activeMainGroups[0]?.code || '01'
+  );
   const [treeOpen, setTreeOpen] = useState<boolean>(false);
   const [wsmTab, setWsmTab] = useState<'work' | 'function' | 'spec' | 'overview'>('work');
+
+  useEffect(() => {
+    if (
+      activeMainGroups.length > 0 &&
+      !activeMainGroups.some((g) => g.code === selectedGroupCode)
+    ) {
+      setSelectedGroupCode(activeMainGroups[0].code);
+    }
+  }, [activeMainGroups, selectedGroupCode]);
 
   useEffect(() => {
     if (openTreeSignal > 0) {
@@ -151,7 +426,19 @@ export const ManualsView: React.FC<{
   const [functionDescInput, setFunctionDescInput] = useState('');
   const [overviewInput, setOverviewInput] = useState('');
   const [stepsText, setStepsText] = useState('');
+  const [torqueRows, setTorqueRows] = useState<Array<{ component: string; spec: string; note: string }>>([]);
+  const [torqueBulkMode, setTorqueBulkMode] = useState(false);
   const [torquesText, setTorquesText] = useState('');
+  const [editTab, setEditTab] = useState<'work' | 'function' | 'spec' | 'overview' | 'meta'>('work');
+  const [diagramsList, setDiagramsList] = useState<ManualDiagramAttachment[]>([]);
+  const [diagramUrlInput, setDiagramUrlInput] = useState('');
+  const [diagramUploading, setDiagramUploading] = useState(false);
+  const [diagramError, setDiagramError] = useState<string | null>(null);
+  const [pdfDiagramPickerOpen, setPdfDiagramPickerOpen] = useState(false);
+  const [zoomedDiagram, setZoomedDiagram] = useState<{ url: string; caption: string } | null>(null);
+  const [resolvedPrintDiagrams, setResolvedPrintDiagrams] = useState<
+    Array<{ url: string; caption?: string }>
+  >([]);
   const [vehicleIds, setVehicleIds] = useState<string[]>([]);
   const [includeVinsText, setIncludeVinsText] = useState('');
   const [excludeVinsText, setExcludeVinsText] = useState('');
@@ -172,7 +459,7 @@ export const ManualsView: React.FC<{
 
   const countsByGroup = useMemo(() => {
     const map: Record<string, number> = {};
-    for (const grp of SCANIA_MAIN_GROUPS) {
+    for (const grp of activeMainGroups) {
       map[grp.code] = 0;
     }
     for (const m of vehicleFilteredItems) {
@@ -180,7 +467,7 @@ export const ManualsView: React.FC<{
       map[code] = (map[code] || 0) + 1;
     }
     return map;
-  }, [vehicleFilteredItems]);
+  }, [activeMainGroups, vehicleFilteredItems]);
 
   const filtered = useMemo(() => {
     const q = globalQuery.trim().toLowerCase();
@@ -191,7 +478,8 @@ export const ManualsView: React.FC<{
         m.title.toLowerCase().includes(q) ||
         m.docCode.toLowerCase().includes(q) ||
         m.steps.some((s) => s.toLowerCase().includes(q)) ||
-        m.specialTools.toLowerCase().includes(q)
+        m.specialTools.toLowerCase().includes(q) ||
+        getManualDiagramsList(m).some((d) => (d.caption || '').toLowerCase().includes(q))
       );
     });
   }, [vehicleFilteredItems, selectedGroupCode, globalQuery]);
@@ -203,14 +491,39 @@ export const ManualsView: React.FC<{
       (m) =>
         m.title.toLowerCase().includes(q) ||
         m.docCode.toLowerCase().includes(q) ||
-        m.steps.some((s) => s.toLowerCase().includes(q))
+        m.steps.some((s) => s.toLowerCase().includes(q)) ||
+        getManualDiagramsList(m).some((d) => (d.caption || '').toLowerCase().includes(q))
     );
   }, [vehicleFilteredItems, globalQuery]);
 
   const currentGroupDef =
-    SCANIA_MAIN_GROUPS.find((g) => g.code === selectedGroupCode) || SCANIA_MAIN_GROUPS[1];
+    activeMainGroups.find((g) => g.code === selectedGroupCode) ||
+    activeMainGroups[0] ||
+    SCANIA_MAIN_GROUPS[1];
 
   const active = filtered.find((m) => m.id === selectedId) || filtered[0] || null;
+  const activeDiagrams = useMemo(() => getManualDiagramsList(active), [active]);
+
+  useEffect(() => {
+    if (activeDiagrams.length === 0) {
+      setResolvedPrintDiagrams([]);
+      return;
+    }
+    let cancelled = false;
+    void Promise.all(
+      activeDiagrams.map(async (d) => ({
+        url: await resolveLocalMediaUrl(d.imageUrl),
+        caption: d.caption,
+      }))
+    ).then((list) => {
+      if (!cancelled) {
+        setResolvedPrintDiagrams(list.filter((d) => Boolean(d.url)));
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeDiagrams]);
 
   const parsedTools = useMemo(() => {
     if (!active?.specialTools?.trim()) return [];
@@ -227,7 +540,10 @@ export const ManualsView: React.FC<{
       });
   }, [active?.specialTools]);
 
-  const openModal = (entry: ManualEntry | null) => {
+  const openModal = (
+    entry: ManualEntry | null,
+    initialTab?: 'work' | 'function' | 'spec' | 'overview' | 'meta'
+  ) => {
     setEditing(entry);
     const targetGrp = entry?.groupCode || selectedGroupCode;
     const nextIdx = (countsByGroup[targetGrp] || 0) + 1;
@@ -239,34 +555,146 @@ export const ManualsView: React.FC<{
     setFunctionDescInput(entry?.functionDescription || '');
     setOverviewInput(entry?.overview || '');
     setStepsText(entry ? entry.steps.join('\n') : '');
+    const initialTorques = entry
+      ? entry.torques.map((t) => ({ component: t.component, spec: t.spec, note: t.note }))
+      : [{ component: 'Baut Pengikat', spec: '47 Nm', note: 'Kencangkan bertahap' }];
+    setTorqueRows(initialTorques);
+    setTorqueBulkMode(false);
     setTorquesText(
-      entry
-        ? entry.torques.map((t) => `${t.component} | ${t.spec} | ${t.note}`).join('\n')
-        : 'Baut Pengikat | 47 Nm | Kencangkan bertahap'
+      initialTorques.map((t) => `${t.component} | ${t.spec} | ${t.note}`).join('\n')
     );
+    setEditTab(initialTab || (entry ? wsmTab : 'meta'));
+    setDiagramsList(getManualDiagramsList(entry));
+    setDiagramUrlInput('');
+    setDiagramError(null);
+    setPdfDiagramPickerOpen(false);
     setVehicleIds(entry?.vehicleIds || (selectedVehicleId !== 'all' ? [selectedVehicleId] : []));
     setIncludeVinsText(formatVinListInput(entry?.includeVins));
     setExcludeVinsText(formatVinListInput(entry?.excludeVins));
     setModalOpen(true);
   };
 
+  const handleUploadDiagramFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    if (files.length === 0) return;
+    setDiagramUploading(true);
+    setDiagramError(null);
+    try {
+      const added: ManualDiagramAttachment[] = [];
+      for (const file of files) {
+        const url = await compressImageFileToDataUrl(file, {
+          maxSvgDataUrlLength: 60_000_000,
+          targetWebpChars: 750_000,
+        });
+        const cleanName = file.name.replace(/\.[^.]+$/, '').trim();
+        added.push({
+          id: `man_img_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          imageUrl: url,
+          caption: cleanName || undefined,
+        });
+      }
+      setDiagramsList((prev) => [...prev, ...added]);
+    } catch (err) {
+      setDiagramError(
+        err instanceof Error ? err.message : 'Gagal memproses file gambar atau vektor SVG.'
+      );
+    } finally {
+      setDiagramUploading(false);
+      e.target.value = '';
+    }
+  };
+
+  const handlePasteDiagramImage = async (e: React.ClipboardEvent<HTMLInputElement>) => {
+    const clipItems = Array.from(e.clipboardData?.items || []);
+    const imgItem = clipItems.find((it) => it.type.startsWith('image/'));
+    if (!imgItem) return;
+    const file = imgItem.getAsFile();
+    if (!file) return;
+    e.preventDefault();
+    setDiagramUploading(true);
+    setDiagramError(null);
+    try {
+      const url = await compressImageFileToDataUrl(file, {
+        maxSvgDataUrlLength: 60_000_000,
+        targetWebpChars: 750_000,
+      });
+      setDiagramsList((prev) => [
+        ...prev,
+        {
+          id: `man_img_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          imageUrl: url,
+        },
+      ]);
+    } catch (err) {
+      setDiagramError(err instanceof Error ? err.message : 'Gagal menempel gambar.');
+    } finally {
+      setDiagramUploading(false);
+    }
+  };
+
+  const handleAddDiagramUrl = () => {
+    const url = diagramUrlInput.trim();
+    if (!url) return;
+    setDiagramError(null);
+    setDiagramsList((prev) => [
+      ...prev,
+      {
+        id: `man_img_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        imageUrl: url,
+      },
+    ]);
+    setDiagramUrlInput('');
+  };
+
+  const moveDiagramItem = (index: number, delta: -1 | 1) => {
+    const nextIdx = index + delta;
+    if (nextIdx < 0 || nextIdx >= diagramsList.length) return;
+    setDiagramsList((prev) => {
+      const copy = [...prev];
+      const [moved] = copy.splice(index, 1);
+      copy.splice(nextIdx, 0, moved);
+      return copy;
+    });
+  };
+
+  const parseBulkTorqueText = (raw: string) =>
+    raw
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) => {
+        const [component = '', spec = '', note = ''] = line.split('|').map((p) => p.trim());
+        return { component, spec, note };
+      });
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim()) return;
+    if (!title.trim()) {
+      setEditTab('meta');
+      setDiagramError('Judul Prosedur wajib diisi pada tab Info & Kendaraan.');
+      return;
+    }
     setSaving(true);
+    setDiagramError(null);
     try {
       const steps = stepsText
         .split('\n')
         .map((s) => s.trim())
         .filter(Boolean);
-      const torques = torquesText
-        .split('\n')
-        .map((line) => line.trim())
-        .filter(Boolean)
-        .map((line) => {
-          const [component = '', spec = '', note = ''] = line.split('|').map((p) => p.trim());
-          return { component, spec, note };
-        });
+      const torques = (torqueBulkMode ? parseBulkTorqueText(torquesText) : torqueRows)
+        .map((t) => ({
+          component: t.component.trim(),
+          spec: t.spec.trim(),
+          note: t.note.trim(),
+        }))
+        .filter((t) => t.component || t.spec || t.note);
+      const cleanedDiagrams: ManualDiagramAttachment[] = diagramsList
+        .filter((d) => (d.imageUrl || '').trim())
+        .map((d) => ({
+          id: d.id,
+          imageUrl: d.imageUrl.trim(),
+          caption: (d.caption || '').trim() || undefined,
+        }));
 
       const record: ManualEntry = {
         id: editing?.id || `man_${Date.now()}`,
@@ -282,6 +710,9 @@ export const ManualsView: React.FC<{
         overview: overviewInput.trim(),
         steps,
         torques,
+        diagrams: cleanedDiagrams,
+        imageUrl: cleanedDiagrams[0]?.imageUrl || '',
+        imageCaption: cleanedDiagrams[0]?.caption || '',
         updatedAtIso: new Date().toISOString(),
       };
 
@@ -290,6 +721,10 @@ export const ManualsView: React.FC<{
       setSelectedGroupCode(groupCode);
       setSelectedId(record.id);
       setModalOpen(false);
+    } catch (err) {
+      setDiagramError(
+        err instanceof Error ? err.message : 'Gagal menyimpan manual. Periksa ukuran data.'
+      );
     } finally {
       setSaving(false);
     }
@@ -317,6 +752,8 @@ export const ManualsView: React.FC<{
           setSelectedId(null);
           setConfirmDeleteId(null);
         }}
+        mainGroups={activeMainGroups}
+        onSaveMainGroups={onSaveMainGroups}
         treeOpen={treeOpen}
         onToggleTree={setTreeOpen}
         countsByGroup={countsByGroup}
@@ -479,6 +916,7 @@ export const ManualsView: React.FC<{
                             label: t.component,
                             value: [t.spec, t.note].filter(Boolean).join(' — '),
                           })),
+                          diagrams: resolvedPrintDiagrams,
                         };
                         triggerPortalPrint(() => setPrintPreviewDoc(doc));
                       }}
@@ -493,11 +931,19 @@ export const ManualsView: React.FC<{
                     <>
                       <button
                         type="button"
-                        onClick={() => openModal(active)}
+                        onClick={() => openModal(active, wsmTab)}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#041E42] text-white rounded text-xs font-semibold cursor-pointer"
                       >
                         <Edit3 className="w-3.5 h-3.5" />
-                        <span>Edit</span>
+                        <span>
+                          {wsmTab === 'work'
+                            ? 'Edit Prosedur'
+                            : wsmTab === 'function'
+                            ? 'Edit Deskripsi'
+                            : wsmTab === 'spec'
+                            ? 'Edit Spesifikasi'
+                            : 'Edit Overview'}
+                        </span>
                       </button>
                       {confirmDeleteId === active.id ? (
                         <div className="flex items-center gap-1 text-xs">
@@ -565,6 +1011,15 @@ export const ManualsView: React.FC<{
                           Safety warning &amp; preparation
                         </button>
                       )}
+                      {activeDiagrams.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => scrollToSection('wsm-diagrams')}
+                          className="font-bold text-[#0284C7] hover:underline cursor-pointer"
+                        >
+                          Diagrams &amp; illustrations ({activeDiagrams.length})
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => scrollToSection('wsm-steps')}
@@ -626,6 +1081,29 @@ export const ManualsView: React.FC<{
                     </div>
                   )}
 
+                  {activeDiagrams.length > 0 && (
+                    <div id="wsm-diagrams" className="space-y-3">
+                      <h4 className="text-sm font-bold text-slate-900">
+                        Gambar &amp; Diagram Prosedur ({activeDiagrams.length})
+                      </h4>
+                      <div
+                        className={`grid gap-4 ${
+                          activeDiagrams.length > 1 ? 'grid-cols-1 lg:grid-cols-2' : 'grid-cols-1'
+                        }`}
+                      >
+                        {activeDiagrams.map((diag, idx) => (
+                          <ManualDiagramCard
+                            key={diag.id || idx}
+                            diagram={diag}
+                            index={idx}
+                            fallbackTitle={active.title}
+                            onZoom={(url, caption) => setZoomedDiagram({ url, caption })}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                   <div id="wsm-steps">
                     <h4 className="text-sm font-bold text-slate-900 mb-3">Langkah Kerja Standar</h4>
                     <ol className="space-y-2.5 text-sm text-slate-700">
@@ -673,9 +1151,21 @@ export const ManualsView: React.FC<{
               {/* Tab 2: Function description */}
               {wsmTab === 'function' && (
                 <div className="space-y-4">
-                  <h3 className="text-base font-bold text-slate-900">
-                    Function description — {active.title}
-                  </h3>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-base font-bold text-slate-900">
+                      Function description — {active.title}
+                    </h3>
+                    {canEdit && (
+                      <button
+                        type="button"
+                        onClick={() => openModal(active, 'function')}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-300 bg-white hover:bg-slate-50 rounded text-xs font-semibold text-[#041E42] cursor-pointer no-print"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        <span>Edit Function Description</span>
+                      </button>
+                    )}
+                  </div>
                   <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 text-sm text-slate-700 leading-relaxed whitespace-pre-line">
                     {active.functionDescription?.trim() ||
                       `Prosedur ${active.docCode} (${active.title}) berada pada Main Group ${active.groupCode} — ${currentGroupDef.title}. Gunakan panel Work description untuk urutan pembongkaran, pemasangan, dan pemeriksaan sesuai standar bengkel, serta tab Specification untuk referensi torsi dan special tools.`}
@@ -687,9 +1177,21 @@ export const ManualsView: React.FC<{
               {wsmTab === 'spec' && (
                 <div className="space-y-5">
                   <div>
-                    <h3 className="text-base font-bold text-slate-900 mb-2">
-                      Specification — Tightening Torques ({active.docCode})
-                    </h3>
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                      <h3 className="text-base font-bold text-slate-900">
+                        Specification — Tightening Torques ({active.docCode})
+                      </h3>
+                      {canEdit && (
+                        <button
+                          type="button"
+                          onClick={() => openModal(active, 'spec')}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-300 bg-white hover:bg-slate-50 rounded text-xs font-semibold text-[#041E42] cursor-pointer no-print"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                          <span>Edit Specification &amp; Tools</span>
+                        </button>
+                      )}
+                    </div>
                     {active.torques.length === 0 ? (
                       <p className="text-xs text-slate-500">
                         Belum ada spesifikasi torsi tercatat untuk dokumen ini.
@@ -751,7 +1253,28 @@ export const ManualsView: React.FC<{
               {/* Tab 4: Overview */}
               {wsmTab === 'overview' && (
                 <div className="space-y-4">
-                  <h3 className="text-base font-bold text-slate-900">Overview — {active.title}</h3>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-base font-bold text-slate-900">Overview — {active.title}</h3>
+                    {canEdit && (
+                      <div className="flex items-center gap-2 no-print">
+                        <button
+                          type="button"
+                          onClick={() => openModal(active, 'overview')}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-300 bg-white hover:bg-slate-50 rounded text-xs font-semibold text-[#041E42] cursor-pointer"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                          <span>Edit Overview</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openModal(active, 'meta')}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-300 bg-white hover:bg-slate-50 rounded text-xs font-semibold text-slate-700 cursor-pointer"
+                        >
+                          <span>Edit Info &amp; Kendaraan</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
                     <div className="p-3 rounded-lg border border-slate-200 bg-slate-50">
                       <span className="text-slate-500 block">Kode Dokumen</span>
@@ -784,145 +1307,504 @@ export const ManualsView: React.FC<{
       </ScaniaMultiShell>
 
       {modalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-xl max-w-2xl w-full p-6 max-h-[90vh] overflow-y-auto shadow-lg">
-            <h3 className="text-base font-bold text-slate-900">
-              {editing ? 'Edit Manual Bengkel' : 'Tambah Manual Bengkel'}
-            </h3>
-            <form onSubmit={handleSave} className="mt-4 space-y-3 text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Kode Dokumen</label>
-                  <input
-                    required
-                    value={docCode}
-                    onChange={(e) => setDocCode(e.target.value)}
-                    className="w-full border border-slate-300 rounded-md px-3 py-2 font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Sub-Menu / Main Group</label>
-                  <select
-                    value={groupCode}
-                    onChange={(e) => setGroupCode(e.target.value)}
-                    className="w-full border border-slate-300 rounded-md px-3 py-2 bg-white"
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-2 sm:p-4">
+          <div className="bg-white border border-slate-200 rounded-xl max-w-3xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-xl">
+            <div className="px-5 py-3.5 bg-[#041E42] text-white flex items-center justify-between gap-3 shrink-0">
+              <div className="min-w-0">
+                <h3 className="text-sm sm:text-base font-bold truncate">
+                  {editing ? `Edit Manual — ${editing.docCode}` : 'Tambah Manual Bengkel'}
+                </h3>
+                <p className="text-[11px] text-slate-300 truncate">
+                  Pilih tab di bawah untuk mengedit setiap bagian secara terpisah.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModalOpen(false)}
+                aria-label="Tutup jendela edit manual"
+                className="p-1.5 rounded text-slate-200 hover:bg-white/10 cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Separated Modal Editor Tabs */}
+            <div className="px-4 pt-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap gap-1 shrink-0">
+              {(
+                [
+                  { key: 'meta', label: 'Info & Kendaraan' },
+                  {
+                    key: 'work',
+                    label: `Work Description${diagramsList.length > 0 ? ` (${diagramsList.length} gbr)` : ''}`,
+                  },
+                  { key: 'function', label: 'Function Description' },
+                  {
+                    key: 'spec',
+                    label: `Specification (${torqueBulkMode ? parseBulkTorqueText(torquesText).length : torqueRows.length})`,
+                  },
+                  { key: 'overview', label: 'Overview' },
+                ] as const
+              ).map((tab) => {
+                const isActive = editTab === tab.key;
+                return (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    onClick={() => setEditTab(tab.key)}
+                    className={`px-3 py-2 text-xs font-semibold border border-b-0 rounded-t-md transition-colors cursor-pointer ${
+                      isActive
+                        ? 'bg-white text-[#041E42] border-slate-200 shadow-xs'
+                        : 'bg-slate-100/70 text-slate-600 border-transparent hover:bg-white/60 hover:text-slate-900'
+                    }`}
                   >
-                    {SCANIA_MAIN_GROUPS.map((g) => (
-                      <option key={g.code} value={g.code}>
-                        {g.code} - {g.title}
-                      </option>
-                    ))}
-                  </select>
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <form onSubmit={handleSave} className="flex-1 min-h-0 flex flex-col overflow-hidden text-xs">
+              <div className="flex-1 overflow-y-auto p-5 space-y-4">
+                {diagramError && (
+                  <div className="p-2.5 rounded-md bg-red-50 border border-red-200 text-xs text-red-700 font-medium">
+                    {diagramError}
+                  </div>
+                )}
+
+                {/* TAB: INFO & KENDARAAN */}
+                {editTab === 'meta' && (
+                  <div className="space-y-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">Kode Dokumen</label>
+                        <input
+                          required
+                          value={docCode}
+                          onChange={(e) => setDocCode(e.target.value)}
+                          className="w-full border border-slate-300 rounded-md px-3 py-2 font-mono"
+                        />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="block font-semibold text-slate-700 mb-1">
+                          Sub-Menu / Main Group
+                        </label>
+                        <select
+                          value={groupCode}
+                          onChange={(e) => setGroupCode(e.target.value)}
+                          className="w-full border border-slate-300 rounded-md px-3 py-2 bg-white"
+                        >
+                          {activeMainGroups.map((g) => (
+                            <option key={g.code} value={g.code}>
+                              {g.code} - {g.title}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Judul Prosedur</label>
+                      <input
+                        required
+                        value={title}
+                        onChange={(e) => setTitle(e.target.value)}
+                        placeholder="Contoh: Penggantian Cylinder Head & Penyetelan Katup"
+                        className="w-full border border-slate-300 rounded-md px-3 py-2"
+                      />
+                    </div>
+                    <VehicleTagsPicker
+                      vehicles={vehicles}
+                      selectedIds={vehicleIds}
+                      onChange={setVehicleIds}
+                    />
+                    <VinScopeInputs
+                      vehicles={vehicles}
+                      selectedVehicleIds={vehicleIds}
+                      includeVinsText={includeVinsText}
+                      excludeVinsText={excludeVinsText}
+                      onChangeIncludeVinsText={setIncludeVinsText}
+                      onChangeExcludeVinsText={setExcludeVinsText}
+                    />
+                  </div>
+                )}
+
+                {/* TAB: WORK DESCRIPTION (Keselamatan, Gambar/Vektor, Langkah Kerja) */}
+                {editTab === 'work' && (
+                  <div className="space-y-4">
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Peringatan Keselamatan
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={safetyWarning}
+                        onChange={(e) => setSafetyWarning(e.target.value)}
+                        placeholder="Peringatan keselamatan sebelum pembongkaran / pemasangan..."
+                        className="w-full border border-slate-300 rounded-md px-3 py-2"
+                      />
+                    </div>
+
+                    {/* Gambar & Diagram Vektor SVG / Foto Shop Manual */}
+                    <div className="p-3 rounded-lg border border-slate-200 bg-slate-50/75 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <label className="font-semibold text-slate-800 block">
+                            Gambar &amp; Diagram Prosedur (Vektor SVG / Foto)
+                          </label>
+                          <p className="text-[11px] text-slate-500">
+                            Unggah file SVG/gambar, atau ekstrak langsung ilustrasi vektor dari file PDF Shop Manual.
+                          </p>
+                        </div>
+                        <span className="font-mono text-[11px] text-slate-600 font-semibold">
+                          {diagramsList.length} lampiran
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-slate-300 hover:bg-slate-100 rounded-md font-semibold text-slate-700 cursor-pointer">
+                          <Upload className="w-3.5 h-3.5" />
+                          <span>{diagramUploading ? 'Memproses...' : 'Unggah Gambar / Vektor SVG'}</span>
+                          <input
+                            type="file"
+                            accept="image/*,.svg"
+                            multiple
+                            onChange={handleUploadDiagramFiles}
+                            className="hidden"
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => setPdfDiagramPickerOpen(true)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#041E42] hover:bg-[#0A2D5E] text-white rounded-md font-semibold cursor-pointer"
+                        >
+                          <Layers className="w-3.5 h-3.5" />
+                          <span>Ekstrak Vektor / Gambar dari PDF</span>
+                        </button>
+                      </div>
+
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          value={diagramUrlInput}
+                          onChange={(e) => setDiagramUrlInput(e.target.value)}
+                          onPaste={handlePasteDiagramImage}
+                          placeholder="Atau tempel URL eksternal (https://...) / paste gambar dari clipboard"
+                          className="flex-1 min-w-0 border border-slate-300 bg-white rounded-md px-2.5 py-1.5 font-mono text-[11px]"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleAddDiagramUrl}
+                          disabled={!diagramUrlInput.trim()}
+                          className="px-3 py-1.5 rounded-md border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-40 font-semibold text-slate-700 cursor-pointer shrink-0"
+                        >
+                          Tambah URL
+                        </button>
+                      </div>
+
+                      {diagramsList.length > 0 && (
+                        <div className="space-y-2 pt-1">
+                          {diagramsList.map((diag, idx) => (
+                            <div
+                              key={diag.id}
+                              className="p-2 rounded-md border border-slate-200 bg-white flex items-center gap-2.5"
+                            >
+                              <ManualDiagramThumb
+                                imageUrl={diag.imageUrl}
+                                alt={diag.caption || `Gambar ${idx + 1}`}
+                              />
+                              <div className="flex-1 min-w-0 space-y-1">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-mono text-[10px] font-bold text-[#041E42]">
+                                    Gambar {idx + 1}
+                                  </span>
+                                  <div className="flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      disabled={idx === 0}
+                                      onClick={() => moveDiagramItem(idx, -1)}
+                                      title="Geser naik"
+                                      className="p-1 rounded border border-slate-200 hover:bg-slate-100 disabled:opacity-35 cursor-pointer"
+                                    >
+                                      <ArrowUp className="w-3 h-3" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={idx === diagramsList.length - 1}
+                                      onClick={() => moveDiagramItem(idx, 1)}
+                                      title="Geser turun"
+                                      className="p-1 rounded border border-slate-200 hover:bg-slate-100 disabled:opacity-35 cursor-pointer"
+                                    >
+                                      <ArrowDown className="w-3 h-3" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setDiagramsList((prev) =>
+                                          prev.filter((item) => item.id !== diag.id)
+                                        )
+                                      }
+                                      title="Hapus gambar"
+                                      className="p-1 rounded text-red-600 hover:bg-red-50 cursor-pointer"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                </div>
+                                <input
+                                  type="text"
+                                  value={diag.caption || ''}
+                                  onChange={(e) => {
+                                    const nextCap = e.target.value;
+                                    setDiagramsList((prev) =>
+                                      prev.map((item) =>
+                                        item.id === diag.id ? { ...item, caption: nextCap } : item
+                                      )
+                                    );
+                                  }}
+                                  placeholder="Keterangan gambar (mis. Urutan pengencangan baut cylinder head)"
+                                  className="w-full border border-slate-200 rounded px-2 py-1 text-[11px]"
+                                />
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Langkah Kerja (1 baris per langkah)
+                      </label>
+                      <textarea
+                        rows={7}
+                        value={stepsText}
+                        onChange={(e) => setStepsText(e.target.value)}
+                        placeholder="Tuliskan urutan langkah pembongkaran / pemasangan..."
+                        className="w-full border border-slate-300 rounded-md px-3 py-2 leading-relaxed"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* TAB: FUNCTION DESCRIPTION */}
+                {editTab === 'function' && (
+                  <div className="space-y-2">
+                    <label className="block font-semibold text-slate-800">
+                      Function Description — Cara Kerja Sistem &amp; Komponen
+                    </label>
+                    <p className="text-[11px] text-slate-500">
+                      Jelaskan prinsip kerja komponen, aliran fluida/udara/sinyal, dan logika sistem.
+                    </p>
+                    <textarea
+                      rows={12}
+                      value={functionDescInput}
+                      onChange={(e) => setFunctionDescInput(e.target.value)}
+                      placeholder="Tuliskan penjelasan cara kerja sistem secara lengkap..."
+                      className="w-full border border-slate-300 rounded-md px-3 py-2.5 text-xs leading-relaxed"
+                    />
+                  </div>
+                )}
+
+                {/* TAB: SPECIFICATION (Special Tools & Torsi) */}
+                {editTab === 'spec' && (
+                  <div className="space-y-4">
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Special Tools (Pisahkan koma atau baris baru, mis. 99582 Puller)
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={specialTools}
+                        onChange={(e) => setSpecialTools(e.target.value)}
+                        placeholder="99582 Puller, 99309 Flywheel Turning Tool..."
+                        className="w-full border border-slate-300 rounded-md px-3 py-2 font-mono"
+                      />
+                    </div>
+
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="font-semibold text-slate-800">
+                          Spesifikasi Pengencangan / Torsi
+                        </label>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!torqueBulkMode) {
+                                setTorquesText(
+                                  torqueRows
+                                    .map((t) => `${t.component} | ${t.spec} | ${t.note}`)
+                                    .join('\n')
+                                );
+                                setTorqueBulkMode(true);
+                              } else {
+                                setTorqueRows(parseBulkTorqueText(torquesText));
+                                setTorqueBulkMode(false);
+                              }
+                            }}
+                            className="px-2.5 py-1 rounded border border-slate-300 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-700 cursor-pointer"
+                          >
+                            {torqueBulkMode ? 'Mode Tabel Baris' : 'Mode Teks Massal'}
+                          </button>
+                          {!torqueBulkMode && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setTorqueRows((prev) => [
+                                  ...prev,
+                                  { component: '', spec: '', note: '' },
+                                ])
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#041E42] text-white text-[11px] font-semibold cursor-pointer"
+                            >
+                              <Plus className="w-3 h-3" />
+                              <span>Tambah Baris</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {torqueBulkMode ? (
+                        <div>
+                          <p className="text-[11px] text-slate-500 mb-1">
+                            Format 1 baris per item: Komponen | Nilai Torsi | Catatan
+                          </p>
+                          <textarea
+                            rows={8}
+                            value={torquesText}
+                            onChange={(e) => setTorquesText(e.target.value)}
+                            className="w-full border border-slate-300 rounded-md px-3 py-2 font-mono"
+                          />
+                        </div>
+                      ) : torqueRows.length === 0 ? (
+                        <p className="p-3 rounded border border-dashed border-slate-300 text-center text-[11px] text-slate-500">
+                          Belum ada baris spesifikasi torsi. Klik "Tambah Baris".
+                        </p>
+                      ) : (
+                        <div className="space-y-2">
+                          {torqueRows.map((row, idx) => (
+                            <div
+                              key={idx}
+                              className="grid grid-cols-1 sm:grid-cols-12 gap-2 p-2 rounded border border-slate-200 bg-slate-50/70 items-center"
+                            >
+                              <input
+                                type="text"
+                                value={row.component}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setTorqueRows((prev) =>
+                                    prev.map((r, i) => (i === idx ? { ...r, component: val } : r))
+                                  );
+                                }}
+                                placeholder="Komponen / Baut"
+                                className="sm:col-span-5 border border-slate-300 bg-white rounded px-2.5 py-1.5 text-xs"
+                              />
+                              <input
+                                type="text"
+                                value={row.spec}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setTorqueRows((prev) =>
+                                    prev.map((r, i) => (i === idx ? { ...r, spec: val } : r))
+                                  );
+                                }}
+                                placeholder="Nilai Torsi (47 Nm)"
+                                className="sm:col-span-3 border border-slate-300 bg-white rounded px-2.5 py-1.5 font-mono text-xs"
+                              />
+                              <input
+                                type="text"
+                                value={row.note}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setTorqueRows((prev) =>
+                                    prev.map((r, i) => (i === idx ? { ...r, note: val } : r))
+                                  );
+                                }}
+                                placeholder="Catatan"
+                                className="sm:col-span-3 border border-slate-300 bg-white rounded px-2.5 py-1.5 text-xs"
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setTorqueRows((prev) => prev.filter((_, i) => i !== idx))
+                                }
+                                title="Hapus baris"
+                                className="sm:col-span-1 p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer justify-self-end"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* TAB: OVERVIEW */}
+                {editTab === 'overview' && (
+                  <div className="space-y-2">
+                    <label className="block font-semibold text-slate-800">
+                      Overview — Ringkasan &amp; Ruang Lingkup Dokumen
+                    </label>
+                    <p className="text-[11px] text-slate-500">
+                      Ringkasan isi dokumen, varian yang tercakup, atau catatan umum bengkel.
+                    </p>
+                    <textarea
+                      rows={10}
+                      value={overviewInput}
+                      onChange={(e) => setOverviewInput(e.target.value)}
+                      placeholder="Ringkasan ruang lingkup dokumen manual..."
+                      className="w-full border border-slate-300 rounded-md px-3 py-2.5 text-xs leading-relaxed"
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                <span className="text-[11px] text-slate-500">
+                  {title.trim() ? `${docCode} · ${title.trim()}` : 'Isi Judul Prosedur di Info & Kendaraan'}
+                </span>
+                <div className="flex items-center gap-2 ml-auto">
+                  <button
+                    type="button"
+                    onClick={() => setModalOpen(false)}
+                    className="px-4 py-2 border border-slate-300 bg-white rounded-md font-semibold cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={saving || diagramUploading}
+                    className="px-4 py-2 bg-[#041E42] text-white rounded-md font-semibold cursor-pointer"
+                  >
+                    {saving ? 'Menyimpan...' : 'Simpan Manual'}
+                  </button>
                 </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Special Tools</label>
-                  <input
-                    value={specialTools}
-                    onChange={(e) => setSpecialTools(e.target.value)}
-                    placeholder="99582 Puller..."
-                    className="w-full border border-slate-300 rounded-md px-3 py-2"
-                  />
-                </div>
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Judul Prosedur</label>
-                <input
-                  required
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  className="w-full border border-slate-300 rounded-md px-3 py-2"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Peringatan Keselamatan</label>
-                <textarea
-                  rows={2}
-                  value={safetyWarning}
-                  onChange={(e) => setSafetyWarning(e.target.value)}
-                  className="w-full border border-slate-300 rounded-md px-3 py-2"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">
-                  Langkah Kerja (1 baris per langkah)
-                </label>
-                <textarea
-                  rows={5}
-                  value={stepsText}
-                  onChange={(e) => setStepsText(e.target.value)}
-                  className="w-full border border-slate-300 rounded-md px-3 py-2"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">
-                  Spesifikasi Torsi (Format: Komponen | Torsi | Catatan)
-                </label>
-                <textarea
-                  rows={3}
-                  value={torquesText}
-                  onChange={(e) => setTorquesText(e.target.value)}
-                  className="w-full border border-slate-300 rounded-md px-3 py-2 font-mono"
-                />
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Function Description (Opsional)
-                  </label>
-                  <textarea
-                    rows={3}
-                    value={functionDescInput}
-                    onChange={(e) => setFunctionDescInput(e.target.value)}
-                    placeholder="Penjelasan cara kerja sistem..."
-                    className="w-full border border-slate-300 rounded-md px-3 py-2"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Overview / Ringkasan (Opsional)
-                  </label>
-                  <textarea
-                    rows={3}
-                    value={overviewInput}
-                    onChange={(e) => setOverviewInput(e.target.value)}
-                    placeholder="Ringkasan ruang lingkup dokumen..."
-                    className="w-full border border-slate-300 rounded-md px-3 py-2"
-                  />
-                </div>
-              </div>
-              <VehicleTagsPicker
-                vehicles={vehicles}
-                selectedIds={vehicleIds}
-                onChange={setVehicleIds}
-              />
-              <VinScopeInputs
-                vehicles={vehicles}
-                selectedVehicleIds={vehicleIds}
-                includeVinsText={includeVinsText}
-                excludeVinsText={excludeVinsText}
-                onChangeIncludeVinsText={setIncludeVinsText}
-                onChangeExcludeVinsText={setExcludeVinsText}
-              />
-              <div className="pt-3 border-t border-slate-100 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setModalOpen(false)}
-                  className="px-4 py-2 border border-slate-300 rounded-md font-semibold cursor-pointer"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className="px-4 py-2 bg-[#041E42] text-white rounded-md font-semibold cursor-pointer"
-                >
-                  {saving ? 'Menyimpan...' : 'Simpan Manual'}
-                </button>
               </div>
             </form>
           </div>
         </div>
       )}
+
+      <ManualPdfDiagramPickerModal
+        open={pdfDiagramPickerOpen}
+        onClose={() => setPdfDiagramPickerOpen(false)}
+        onAddDiagram={({ imageUrl, caption }) => {
+          setDiagramsList((prev) => [
+            ...prev,
+            {
+              id: `man_img_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+              imageUrl,
+              caption,
+            },
+          ]);
+        }}
+      />
+
+      <ManualDiagramZoomLightbox
+        target={zoomedDiagram}
+        onClose={() => setZoomedDiagram(null)}
+      />
 
       <PrintPreviewModal doc={printPreviewDoc} onClose={() => setPrintPreviewDoc(null)} />
     </>
@@ -1210,15 +2092,32 @@ export const MaintenanceView: React.FC<{
 export const WiringView: React.FC<{
   items: WiringDiagram[];
   vehicles?: VehicleModel[];
+  mainGroups?: MainGroupDef[];
+  onSaveMainGroups?: (nextGroups: MainGroupDef[]) => Promise<void>;
   selectedVehicleId?: string;
   activeVin?: string;
   globalQuery: string;
   canEdit: boolean;
   onSave: (next: WiringDiagram[]) => Promise<void>;
   openTreeSignal?: number;
-}> = ({ items, vehicles = [], selectedVehicleId = 'all', activeVin = '', globalQuery, canEdit, onSave, openTreeSignal = 0 }) => {
-  const [selectedGroupCode, setSelectedGroupCode] = useState<string>('01');
+}> = ({ items, vehicles = [], mainGroups, onSaveMainGroups, selectedVehicleId = 'all', activeVin = '', globalQuery, canEdit, onSave, openTreeSignal = 0 }) => {
+  const activeMainGroups = useMemo(
+    () => (mainGroups && mainGroups.length > 0 ? mainGroups : SCANIA_MAIN_GROUPS),
+    [mainGroups]
+  );
+  const [selectedGroupCode, setSelectedGroupCode] = useState<string>(
+    () => activeMainGroups[1]?.code || activeMainGroups[0]?.code || '01'
+  );
   const [treeOpen, setTreeOpen] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (
+      activeMainGroups.length > 0 &&
+      !activeMainGroups.some((g) => g.code === selectedGroupCode)
+    ) {
+      setSelectedGroupCode(activeMainGroups[0].code);
+    }
+  }, [activeMainGroups, selectedGroupCode]);
 
   useEffect(() => {
     if (openTreeSignal > 0) {
@@ -1256,7 +2155,7 @@ export const WiringView: React.FC<{
 
   const countsByGroup = useMemo(() => {
     const map: Record<string, number> = {};
-    for (const grp of SCANIA_MAIN_GROUPS) {
+    for (const grp of activeMainGroups) {
       map[grp.code] = 0;
     }
     for (const w of vehicleFilteredItems) {
@@ -1264,7 +2163,7 @@ export const WiringView: React.FC<{
       map[code] = (map[code] || 0) + 1;
     }
     return map;
-  }, [vehicleFilteredItems]);
+  }, [activeMainGroups, vehicleFilteredItems]);
 
   const filtered = useMemo(() => {
     const q = globalQuery.trim().toLowerCase();
@@ -1293,7 +2192,9 @@ export const WiringView: React.FC<{
   }, [vehicleFilteredItems, globalQuery]);
 
   const currentGroupDef =
-    SCANIA_MAIN_GROUPS.find((g) => g.code === selectedGroupCode) || SCANIA_MAIN_GROUPS[1];
+    activeMainGroups.find((g) => g.code === selectedGroupCode) ||
+    activeMainGroups[0] ||
+    SCANIA_MAIN_GROUPS[1];
 
   const active = filtered.find((w) => w.id === selectedId) || filtered[0] || null;
   const resolvedSchematicUrl = useResolvedMediaUrl(active?.schematicUrl || IMG_WIRING_SCHEMATIC);
@@ -1349,7 +2250,7 @@ export const WiringView: React.FC<{
     setEditing(entry);
     setSaveError(null);
     const targetGrp = entry?.groupCode || selectedGroupCode;
-    const grpInfo = SCANIA_MAIN_GROUPS.find((g) => g.code === targetGrp);
+    const grpInfo = activeMainGroups.find((g) => g.code === targetGrp);
     const nextIdx = (countsByGroup[targetGrp] || 0) + 1;
     setDiagramCode(entry?.diagramCode || `WD-${targetGrp}-${String(nextIdx).padStart(3, '0')}`);
     setGroupCode(targetGrp);
@@ -1443,6 +2344,8 @@ export const WiringView: React.FC<{
           setSelectedId(null);
           setConfirmDeleteId(null);
         }}
+        mainGroups={activeMainGroups}
+        onSaveMainGroups={onSaveMainGroups}
         treeOpen={treeOpen}
         onToggleTree={setTreeOpen}
         countsByGroup={countsByGroup}
@@ -1744,7 +2647,7 @@ export const WiringView: React.FC<{
                     onChange={(e) => setGroupCode(e.target.value)}
                     className="w-full border border-slate-300 rounded-md px-3 py-2 bg-white"
                   >
-                    {SCANIA_MAIN_GROUPS.map((g) => (
+                    {activeMainGroups.map((g) => (
                       <option key={g.code} value={g.code}>
                         {g.code} - {g.title}
                       </option>
@@ -2723,17 +3626,22 @@ export const BulletinsView: React.FC<{
 export const FlatRatesView: React.FC<{
   items: FlatRateEntry[];
   vehicles: VehicleModel[];
+  mainGroups?: MainGroupDef[];
   selectedVehicleId: string;
   activeVin?: string;
   globalQuery: string;
   canEdit: boolean;
   onSave: (next: FlatRateEntry[]) => Promise<void>;
-}> = ({ items, vehicles, selectedVehicleId, activeVin = '', globalQuery, canEdit, onSave }) => {
+}> = ({ items, vehicles, mainGroups, selectedVehicleId, activeVin = '', globalQuery, canEdit, onSave }) => {
+  const activeMainGroups = useMemo(
+    () => (mainGroups && mainGroups.length > 0 ? mainGroups : SCANIA_MAIN_GROUPS),
+    [mainGroups]
+  );
   const [modalOpen, setModalOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [editing, setEditing] = useState<FlatRateEntry | null>(null);
   const [opCode, setOpCode] = useState('');
-  const [groupCode, setGroupCode] = useState('01');
+  const [groupCode, setGroupCode] = useState(activeMainGroups[1]?.code || activeMainGroups[0]?.code || '01');
   const [description, setDescription] = useState('');
   const [standardHours, setStandardHours] = useState('1.0');
   const [notes, setNotes] = useState('');
@@ -2914,7 +3822,7 @@ export const FlatRatesView: React.FC<{
                     onChange={(e) => setGroupCode(e.target.value)}
                     className="w-full border border-slate-300 rounded-md px-2.5 py-2 bg-white"
                   >
-                    {SCANIA_MAIN_GROUPS.map((g) => (
+                    {activeMainGroups.map((g) => (
                       <option key={g.code} value={g.code}>
                         {g.code}
                       </option>

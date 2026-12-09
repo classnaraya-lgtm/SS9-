@@ -298,8 +298,9 @@ export function countMatchingPortalContent(
   let partsCount = 0;
   let unitSpecificCount = 0;
 
-  for (const grp of SCANIA_MAIN_GROUPS) {
-    const sec = sections[`parts_${grp.code}`] as PortalSection<PartAssembly> | undefined;
+  for (const [secId, rawSec] of Object.entries(sections)) {
+    if (!secId.startsWith('parts_')) continue;
+    const sec = rawSec as PortalSection<PartAssembly> | undefined;
     if (!sec?.items) continue;
     for (const asm of sec.items) {
       const ok = matchesVehicleAndVin({

@@ -22,6 +22,7 @@ export type PrintableDocumentSpec =
       summary: string;
       steps: string[];
       specs: Array<{ label: string; value: string }>;
+      diagrams?: Array<{ url: string; caption?: string }>;
     }
   | {
       kind: 'picklist';
@@ -111,6 +112,17 @@ export function buildStandalonePrintHtml(doc: PrintableDocumentSpec): string {
       )
       .join('');
     const stepsHtml = doc.steps.map((st) => `<li>${escapeHtml(st)}</li>`).join('');
+    const diagramsHtml = (doc.diagrams || [])
+      .map((d) => {
+        const safeImg = sanitizeImageSrc(d.url);
+        if (!safeImg) return '';
+        return `<figure class="diagram-box">
+          <img src="${escapeHtml(safeImg)}" alt="${escapeHtml(d.caption || doc.title)}" />
+          ${d.caption ? `<figcaption>${escapeHtml(d.caption)}</figcaption>` : ''}
+        </figure>`;
+      })
+      .filter(Boolean)
+      .join('');
 
     bodyContent = `
       <header class="doc-head">
@@ -122,6 +134,7 @@ export function buildStandalonePrintHtml(doc: PrintableDocumentSpec): string {
         <div class="stamp">Dicetak: ${escapeHtml(printedAt)}</div>
       </header>
       ${doc.summary ? `<p class="summary">${escapeHtml(doc.summary)}</p>` : ''}
+      ${diagramsHtml ? `<h2>Gambar &amp; Diagram Prosedur</h2>${diagramsHtml}` : ''}
       ${
         doc.specs.length > 0
           ? `<h2>Spesifikasi &amp; Torsi</h2>

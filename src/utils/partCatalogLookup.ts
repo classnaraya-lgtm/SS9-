@@ -58,11 +58,28 @@ export function buildPartCatalogIndex(params: {
 
   // Pass 1: Assemblies & BOM items matching the active vehicle/VIN
   // Pass 2: Any remaining assemblies/BOM items as fallback so cross-variant links still work
+  const orderedSectionEntries: Array<{ code: string; defaultTitle: string; sec: PortalSection<PartAssembly> }> = [];
+  const seenSecIds = new Set<string>();
+  for (const grp of SCANIA_MAIN_GROUPS) {
+    const id = `parts_${grp.code}`;
+    const sec = partsSectionsMap[id];
+    if (sec && Array.isArray(sec.items)) {
+      seenSecIds.add(id);
+      orderedSectionEntries.push({ code: grp.code, defaultTitle: grp.title, sec });
+    }
+  }
+  for (const [id, sec] of Object.entries(partsSectionsMap)) {
+    if (seenSecIds.has(id) || !id.startsWith('parts_') || !sec || !Array.isArray(sec.items)) {
+      continue;
+    }
+    const code = sec.groupCode || id.slice('parts_'.length);
+    orderedSectionEntries.push({ code, defaultTitle: sec.groupTitle || code, sec });
+  }
+
   for (const pass of ['matched', 'fallback'] as const) {
-    for (const grp of SCANIA_MAIN_GROUPS) {
-      const sec = partsSectionsMap[`parts_${grp.code}`];
-      if (!sec || !Array.isArray(sec.items)) continue;
-      const groupTitle = sec.groupTitle || grp.title;
+    for (const { code, defaultTitle, sec } of orderedSectionEntries) {
+      const groupTitle = sec.groupTitle || defaultTitle;
+      const grp = { code, title: defaultTitle };
 
       for (const asm of sec.items) {
         const asmMatches = matchesVehicleAndVin({

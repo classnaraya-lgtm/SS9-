@@ -44,6 +44,7 @@ import {
   AccountStatus,
   BackupRecord,
   ContentModuleKey,
+  MainGroupDef,
   PickListDoc,
   PickListItem,
   PortalMeta,
@@ -634,6 +635,7 @@ export async function updatePortalConfig(params: {
   portalTitle: string;
   subtitle: string;
   vehicles: VehicleModel[];
+  mainGroups?: MainGroupDef[];
   macMiniServerUrl?: string;
   macMiniServerLabel?: string;
   macMiniAccessToken?: string;
@@ -643,6 +645,17 @@ export async function updatePortalConfig(params: {
   const ref = doc(db, 'portalMeta', 'config');
   const caller = getCallerEmail();
   const cleanVehicles = stripUndefinedDeep(params.vehicles.slice(0, 100));
+  const cleanMainGroups =
+    Array.isArray(params.mainGroups) && params.mainGroups.length > 0
+      ? params.mainGroups
+          .slice(0, 60)
+          .map((g) => ({
+            code: String(g.code || '').trim().slice(0, 16),
+            title: String(g.title || '').trim().slice(0, 80),
+            subtitle: String(g.subtitle || '').trim().slice(0, 140),
+          }))
+          .filter((g) => g.code && g.title)
+      : undefined;
   const cleanTitle = (params.portalTitle || 'Portal SS9').trim().slice(0, 100) || 'Portal SS9';
   const cleanSubtitle = (params.subtitle || '').trim().slice(0, 120);
   const cleanServerUrl =
@@ -674,6 +687,7 @@ export async function updatePortalConfig(params: {
         portalTitle: cleanTitle,
         subtitle: cleanSubtitle,
         vehicles: cleanVehicles,
+        ...(cleanMainGroups && cleanMainGroups.length > 0 ? { mainGroups: cleanMainGroups } : {}),
         ...(cleanServerUrl !== undefined ? { macMiniServerUrl: cleanServerUrl } : {}),
         ...(cleanServerLabel !== undefined ? { macMiniServerLabel: cleanServerLabel } : {}),
         ...(cleanServerToken !== undefined ? { macMiniAccessToken: cleanServerToken } : {}),
@@ -693,6 +707,9 @@ export async function updatePortalConfig(params: {
         updatedBy: caller,
         updatedAt: serverTimestamp(),
       };
+      if (cleanMainGroups && cleanMainGroups.length > 0) {
+        repairPatch.mainGroups = cleanMainGroups;
+      }
       if (cleanServerUrl !== undefined) {
         repairPatch.macMiniServerUrl = cleanServerUrl;
       }
@@ -880,8 +897,18 @@ export async function pullPortalSnapshotFromServer(options?: {
         };
       });
     } else {
+      const dynamicGroups =
+        Array.isArray(meta?.mainGroups) && meta.mainGroups.length > 0
+          ? meta.mainGroups
+          : SCANIA_MAIN_GROUPS;
+      const viewerSectionIds = Array.from(
+        new Set([
+          ...ALL_SECTION_IDS.filter((id) => id !== 'backup_history'),
+          ...dynamicGroups.map((g) => `parts_${g.code}`),
+        ])
+      );
       const secSnaps = await Promise.all(
-        ALL_SECTION_IDS.filter((id) => id !== 'backup_history').map((secId) =>
+        viewerSectionIds.map((secId) =>
           getDocFromServer(doc(db, 'portalSections', secId)).catch(() => null)
         )
       );
@@ -1043,6 +1070,7 @@ export async function restoreSnapshotData(params: {
       portalTitle: params.meta.portalTitle || 'Portal SS9',
       subtitle: params.meta.subtitle || '',
       vehicles: Array.isArray(params.meta.vehicles) ? params.meta.vehicles : [],
+      mainGroups: Array.isArray(params.meta.mainGroups) ? params.meta.mainGroups : undefined,
       adminEmails: params.adminEmails,
     });
   }

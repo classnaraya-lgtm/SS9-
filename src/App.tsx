@@ -33,7 +33,11 @@ import {
 } from './components/ModuleViews';
 import { EditorControlCenter } from './components/EditorControlCenter';
 import { OfflineIndicator } from './components/PWAControls';
-import { BUILTIN_DIAGRAM_PRESETS, SCANIA_MAIN_GROUPS, createInitialPortalMeta } from './data/scaniaStructure';
+import {
+  BUILTIN_DIAGRAM_PRESETS,
+  createInitialPortalMeta,
+  resolvePortalMainGroups,
+} from './data/scaniaStructure';
 import {
   PartCatalogMatch,
   buildPartCatalogIndex,
@@ -118,6 +122,7 @@ import {
   ContentModuleKey,
   FaultCodeEntry,
   FlatRateEntry,
+  MainGroupDef,
   MaintenanceSchedule,
   ManualEntry,
   ModuleKey,
@@ -656,11 +661,16 @@ function MainPortal() {
         macMiniServerUrl: remoteMeta.macMiniServerUrl ?? prev.macMiniServerUrl,
         macMiniServerLabel: remoteMeta.macMiniServerLabel ?? prev.macMiniServerLabel,
         macMiniAccessToken: remoteMeta.macMiniAccessToken ?? prev.macMiniAccessToken,
+        mainGroups:
+          Array.isArray(remoteMeta.mainGroups) && remoteMeta.mainGroups.length > 0
+            ? remoteMeta.mainGroups
+            : prev.mainGroups,
       };
       if (
         nextMeta.macMiniServerUrl !== prev.macMiniServerUrl ||
         nextMeta.macMiniServerLabel !== prev.macMiniServerLabel ||
-        nextMeta.macMiniAccessToken !== prev.macMiniAccessToken
+        nextMeta.macMiniAccessToken !== prev.macMiniAccessToken ||
+        JSON.stringify(nextMeta.mainGroups || null) !== JSON.stringify(prev.mainGroups || null)
       ) {
         setPortalMeta(nextMeta);
         void saveLocalPortalMeta(nextMeta, false).catch(() => undefined);
@@ -811,11 +821,30 @@ function MainPortal() {
     return urls;
   }, [portalMeta?.vehicles]);
 
+  const activeMainGroups = useMemo(
+    () => resolvePortalMainGroups(portalMeta),
+    [portalMeta]
+  );
+
+  useEffect(() => {
+    if (
+      activeMainGroups.length > 0 &&
+      !activeMainGroups.some((g) => g.code === selectedGroupCode)
+    ) {
+      setSelectedGroupCode(activeMainGroups[0].code);
+      setSelectedAssemblyId(null);
+    }
+  }, [activeMainGroups, selectedGroupCode]);
+
   // Merge lightweight text-only parts catalog with ONLY the active opened group section
   const partsSectionsMap = useMemo(() => {
     const map: Record<string, PortalSection<PartAssembly>> = {};
-    for (const grp of SCANIA_MAIN_GROUPS) {
-      const id = `parts_${grp.code}`;
+    const groupIds = new Set<string>([
+      ...activeMainGroups.map((g) => `parts_${g.code}`),
+      ...Object.keys(partsCatalogSections).filter((id) => id.startsWith('parts_')),
+      ...(activeSection && activeSection.id.startsWith('parts_') ? [activeSection.id] : []),
+    ]);
+    for (const id of groupIds) {
       if (activeSection && activeSection.id === id) {
         map[id] = activeSection as PortalSection<PartAssembly>;
       } else if (partsCatalogSections[id]) {
@@ -823,7 +852,7 @@ function MainPortal() {
       }
     }
     return map;
-  }, [partsCatalogSections, activeSection]);
+  }, [activeMainGroups, partsCatalogSections, activeSection]);
 
   const partCatalog = useMemo(
     () =>
@@ -1439,14 +1468,20 @@ function MainPortal() {
       portalTitle: string;
       subtitle: string;
       vehicles: VehicleModel[];
+      mainGroups?: MainGroupDef[];
     }) => {
       const baseMeta =
         portalMetaRef.current || createInitialPortalMeta(userEmail);
+      const nextMainGroups =
+        Array.isArray(params.mainGroups) && params.mainGroups.length > 0
+          ? params.mainGroups.slice(0, 60)
+          : baseMeta.mainGroups;
       const nextMeta: PortalMeta = {
         ...baseMeta,
         portalTitle: params.portalTitle.trim().slice(0, 100),
         subtitle: params.subtitle.trim().slice(0, 120),
         vehicles: params.vehicles.slice(0, 200),
+        ...(nextMainGroups ? { mainGroups: nextMainGroups } : {}),
         adminEmails: activeAdminEmails,
         updatedBy: userEmail,
       };
@@ -1459,10 +1494,11 @@ function MainPortal() {
             portalTitle: nextMeta.portalTitle,
             subtitle: nextMeta.subtitle,
             vehicles: nextMeta.vehicles,
+            mainGroups: nextMeta.mainGroups,
             adminEmails: activeAdminEmails,
           }).catch(() => undefined);
         }
-        setSyncStatusMessage('Perubahan armada & portal tersimpan offline di iPad.');
+        setSyncStatusMessage('Perubahan portal & sub-menu tersimpan offline di iPad.');
         window.setTimeout(() => setSyncStatusMessage(null), 2500);
       } catch (localErr) {
         const msg =
@@ -1472,6 +1508,19 @@ function MainPortal() {
       }
     },
     [userEmail, activeAdminEmails, isOnline, effectiveRole, authUser?.emailVerified]
+  );
+
+  const handleSaveMainGroups = useCallback(
+    async (nextGroups: MainGroupDef[]) => {
+      const base = portalMetaRef.current || createInitialPortalMeta(userEmail);
+      await handleSaveMetaLocal({
+        portalTitle: base.portalTitle,
+        subtitle: base.subtitle,
+        vehicles: base.vehicles,
+        mainGroups: nextGroups,
+      });
+    },
+    [userEmail, handleSaveMetaLocal]
   );
 
   const handleGoogleSignIn = async () => {
@@ -2029,6 +2078,8 @@ function MainPortal() {
                 onSelectGroupCode={(code) => {
                   setSelectedGroupCode(code);
                 }}
+                mainGroups={activeMainGroups}
+                onSaveMainGroups={handleSaveMainGroups}
                 sectionsMap={partsSectionsMap}
                 vehicles={effectiveMeta.vehicles}
                 selectedVehicleId={selectedVehicleId}
@@ -2058,6 +2109,8 @@ function MainPortal() {
               <ManualsView
                 items={manuals}
                 vehicles={effectiveMeta.vehicles}
+                mainGroups={activeMainGroups}
+                onSaveMainGroups={handleSaveMainGroups}
                 selectedVehicleId={selectedVehicleId}
                 activeVin={activeVinFilter}
                 globalQuery={globalQuery}
@@ -2154,6 +2207,7 @@ function MainPortal() {
                   <FlatRatesView
                     items={flatRates}
                     vehicles={effectiveMeta.vehicles}
+                    mainGroups={activeMainGroups}
                     selectedVehicleId={selectedVehicleId}
                     activeVin={activeVinFilter}
                     globalQuery={globalQuery}
@@ -2323,6 +2377,8 @@ function MainPortal() {
               <WiringView
                 items={wiring}
                 vehicles={effectiveMeta.vehicles}
+                mainGroups={activeMainGroups}
+                onSaveMainGroups={handleSaveMainGroups}
                 selectedVehicleId={selectedVehicleId}
                 activeVin={activeVinFilter}
                 globalQuery={globalQuery}

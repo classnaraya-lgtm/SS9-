@@ -86,10 +86,20 @@ export const INITIAL_VEHICLES: VehicleModel[] = [
   },
 ];
 
+export function resolvePortalMainGroups(
+  meta?: { mainGroups?: MainGroupDef[] } | null
+): MainGroupDef[] {
+  if (Array.isArray(meta?.mainGroups) && meta.mainGroups.length > 0) {
+    return meta.mainGroups;
+  }
+  return SCANIA_MAIN_GROUPS;
+}
+
 export const createInitialPortalMeta = (ownerEmail: string): Omit<PortalMeta, 'createdAt' | 'updatedAt'> => ({
   portalTitle: 'Portal SS9',
   subtitle: 'Katalog Suku Cadang, Manual Bengkel & Diagnostik Terpadu',
   vehicles: INITIAL_VEHICLES,
+  mainGroups: [...SCANIA_MAIN_GROUPS],
   autoBackupEnabled: true,
   backupFrequencyHours: 24,
   lastBackupAt: '',

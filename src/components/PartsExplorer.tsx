@@ -44,6 +44,7 @@ import {
 } from '../services/portalService';
 import { LOCAL_SECTION_SAFE_BYTE_LIMIT } from '../services/localPortalStore';
 import {
+  MainGroupDef,
   PartAssembly,
   PartBomItem,
   PartCalloutHotspot,
@@ -119,6 +120,8 @@ function mergeHotspotsPreserveTwins(
 interface PartsExplorerProps {
   selectedGroupCode: string;
   onSelectGroupCode: (code: string) => void;
+  mainGroups?: MainGroupDef[];
+  onSaveMainGroups?: (nextGroups: MainGroupDef[]) => Promise<void>;
   sectionsMap: Record<string, PortalSection<PartAssembly>>;
   vehicles: VehicleModel[];
   selectedVehicleId: string;
@@ -148,6 +151,8 @@ interface PartsExplorerProps {
 export const PartsExplorer: React.FC<PartsExplorerProps> = ({
   selectedGroupCode,
   onSelectGroupCode,
+  mainGroups,
+  onSaveMainGroups,
   sectionsMap,
   vehicles,
   selectedVehicleId,
@@ -235,14 +240,21 @@ export const PartsExplorer: React.FC<PartsExplorerProps> = ({
   const [bomSaveError, setBomSaveError] = useState<string | null>(null);
   const [printPreviewDoc, setPrintPreviewDoc] = useState<PrintableDocumentSpec | null>(null);
 
+  const activeMainGroups = useMemo(
+    () => (mainGroups && mainGroups.length > 0 ? mainGroups : SCANIA_MAIN_GROUPS),
+    [mainGroups]
+  );
+
   const currentGroupDef =
-    SCANIA_MAIN_GROUPS.find((g) => g.code === selectedGroupCode) || SCANIA_MAIN_GROUPS[1];
+    activeMainGroups.find((g) => g.code === selectedGroupCode) ||
+    activeMainGroups[0] ||
+    SCANIA_MAIN_GROUPS[1];
   const currentSection = sectionsMap[`parts_${selectedGroupCode}`];
   const currentGroupTitle = currentSection?.groupTitle || currentGroupDef.title;
 
   const countsByGroup = useMemo(() => {
     const map: Record<string, number> = {};
-    for (const grp of SCANIA_MAIN_GROUPS) {
+    for (const grp of activeMainGroups) {
       const items = sectionsMap[`parts_${grp.code}`]?.items || [];
       map[grp.code] = items.filter((asm) =>
         matchesVehicleAndVin({
@@ -255,16 +267,16 @@ export const PartsExplorer: React.FC<PartsExplorerProps> = ({
       ).length;
     }
     return map;
-  }, [sectionsMap, selectedVehicleId, activeVin]);
+  }, [activeMainGroups, sectionsMap, selectedVehicleId, activeVin]);
 
   const groupTitlesOverride = useMemo(() => {
     const map: Record<string, string> = {};
-    for (const grp of SCANIA_MAIN_GROUPS) {
+    for (const grp of activeMainGroups) {
       const sec = sectionsMap[`parts_${grp.code}`];
       if (sec?.groupTitle) map[grp.code] = sec.groupTitle;
     }
     return map;
-  }, [sectionsMap]);
+  }, [activeMainGroups, sectionsMap]);
 
   const assemblies = useMemo(() => {
     const raw = currentSection?.items || [];
@@ -436,7 +448,7 @@ export const PartsExplorer: React.FC<PartsExplorerProps> = ({
     const q = globalQuery.trim().toLowerCase();
     if (!q) return [];
     const matches: Array<{ groupCode: string; groupTitle: string; assembly: PartAssembly }> = [];
-    for (const grp of SCANIA_MAIN_GROUPS) {
+    for (const grp of activeMainGroups) {
       const sec = sectionsMap[`parts_${grp.code}`];
       if (!sec) continue;
       for (const asm of sec.items) {
@@ -467,7 +479,7 @@ export const PartsExplorer: React.FC<PartsExplorerProps> = ({
       }
     }
     return matches;
-  }, [sectionsMap, selectedVehicleId, activeVin, globalQuery]);
+  }, [activeMainGroups, sectionsMap, selectedVehicleId, activeVin, globalQuery]);
 
   const openCreateAssembly = () => {
     setEditingAssembly(null);
@@ -854,6 +866,8 @@ export const PartsExplorer: React.FC<PartsExplorerProps> = ({
           setConfirmDeleteAsmId(null);
           setEditingTechInfo(false);
         }}
+        mainGroups={activeMainGroups}
+        onSaveMainGroups={onSaveMainGroups}
         treeOpen={treeOpen}
         onToggleTree={setTreeOpen}
         countsByGroup={countsByGroup}

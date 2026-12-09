@@ -1295,6 +1295,10 @@ export async function restoreLocalSnapshotBatch(params: {
           vehicles: Array.isArray(params.meta.vehicles)
             ? params.meta.vehicles
             : baseMeta.vehicles,
+          mainGroups:
+            Array.isArray(params.meta.mainGroups) && params.meta.mainGroups.length > 0
+              ? params.meta.mainGroups
+              : baseMeta.mainGroups,
           adminEmails: Array.isArray(params.meta.adminEmails)
             ? params.meta.adminEmails
             : baseMeta.adminEmails,

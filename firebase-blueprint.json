@@ -167,6 +167,10 @@
           "type": "array",
           "description": "Editable list of Scania-style vehicle chassis and series contexts (max 100)."
         },
+        "mainGroups": {
+          "type": "array",
+          "description": "Customizable list of Main Groups / sub-menus (max 60)."
+        },
         "autoBackupEnabled": {
           "type": "boolean"
         },

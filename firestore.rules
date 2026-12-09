@@ -136,6 +136,7 @@ service cloud.firestore {
         && data.subtitle is string && data.subtitle.size() <= 160
         && data.vehicles is list && data.vehicles.size() <= 100
         && (data.vehicles.size() == 0 || data.vehicles[0] is map)
+        && (!('mainGroups' in data) || (data.mainGroups is list && data.mainGroups.size() >= 1 && data.mainGroups.size() <= 60 && data.mainGroups[0] is map))
         && data.autoBackupEnabled is bool
         && data.backupFrequencyHours is number && data.backupFrequencyHours >= 1 && data.backupFrequencyHours <= 168
         && data.lastBackupAt is string && data.lastBackupAt.size() <= 64
@@ -289,7 +290,7 @@ service cloud.firestore {
           'updatedBy', 'adminEmails', 'createdAt', 'updatedAt'
         ])
         && incoming().keys().hasOnly([
-          'portalTitle', 'subtitle', 'vehicles', 'autoBackupEnabled', 'backupFrequencyHours',
+          'portalTitle', 'subtitle', 'vehicles', 'mainGroups', 'autoBackupEnabled', 'backupFrequencyHours',
           'lastBackupAt', 'lastBackupDriveFileId', 'lastBackupFileName', 'lastBackupBy',
           'macMiniServerUrl', 'macMiniServerLabel', 'macMiniAccessToken',
           'updatedBy', 'adminEmails', 'createdAt', 'updatedAt'
@@ -307,7 +308,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().updatedBy == callerEmail()
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'portalTitle', 'subtitle', 'vehicles',
+          'portalTitle', 'subtitle', 'vehicles', 'mainGroups',
           'autoBackupEnabled', 'backupFrequencyHours', 'lastBackupAt',
           'lastBackupDriveFileId', 'lastBackupFileName', 'lastBackupBy',
           'macMiniServerUrl', 'macMiniServerLabel', 'macMiniAccessToken',

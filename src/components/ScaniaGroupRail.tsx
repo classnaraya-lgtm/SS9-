@@ -1,6 +1,20 @@
-import React from 'react';
-import { ArrowLeft, ArrowRight, FolderTree, Plus } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import {
+  ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
+  Check,
+  Edit3,
+  FolderTree,
+  Minus,
+  Plus,
+  RotateCcw,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { SCANIA_MAIN_GROUPS } from '../data/scaniaStructure';
+import { MainGroupDef } from '../types';
 
 export interface SubgroupNavItem {
   id: string;
@@ -11,6 +25,8 @@ export interface SubgroupNavItem {
 interface ScaniaMultiShellProps {
   selectedGroupCode: string;
   onSelectGroupCode: (code: string) => void;
+  mainGroups?: MainGroupDef[];
+  onSaveMainGroups?: (nextGroups: MainGroupDef[]) => Promise<void>;
   treeOpen: boolean;
   onToggleTree: (open: boolean) => void;
   countsByGroup: Record<string, number>;
@@ -27,9 +43,24 @@ interface ScaniaMultiShellProps {
   children: React.ReactNode;
 }
 
+function suggestNextGroupCode(groups: MainGroupDef[]): string {
+  const existing = new Set(groups.map((g) => g.code.trim().toUpperCase()));
+  for (let n = 21; n <= 99; n += 1) {
+    const candidate = String(n).padStart(2, '0');
+    if (!existing.has(candidate)) return candidate;
+  }
+  for (let n = 1; n <= 99; n += 1) {
+    const candidate = String(n).padStart(2, '0');
+    if (!existing.has(candidate)) return candidate;
+  }
+  return `G${groups.length + 1}`;
+}
+
 export const ScaniaMultiShell: React.FC<ScaniaMultiShellProps> = ({
   selectedGroupCode,
   onSelectGroupCode,
+  mainGroups,
+  onSaveMainGroups,
   treeOpen,
   onToggleTree,
   countsByGroup,
@@ -45,9 +76,139 @@ export const ScaniaMultiShell: React.FC<ScaniaMultiShellProps> = ({
   topBanner,
   children,
 }) => {
+  const groups = useMemo(
+    () => (mainGroups && mainGroups.length > 0 ? mainGroups : SCANIA_MAIN_GROUPS),
+    [mainGroups]
+  );
+
   const currentGroupDef =
-    SCANIA_MAIN_GROUPS.find((g) => g.code === selectedGroupCode) || SCANIA_MAIN_GROUPS[1];
+    groups.find((g) => g.code === selectedGroupCode) || groups[0] || SCANIA_MAIN_GROUPS[1];
   const currentTitle = groupTitlesOverride?.[selectedGroupCode] || currentGroupDef.title;
+
+  const [groupModalOpen, setGroupModalOpen] = useState(false);
+  const [groupModalMode, setGroupModalMode] = useState<'add' | 'remove'>('add');
+  const [newCode, setNewCode] = useState('');
+  const [newTitle, setNewTitle] = useState('');
+  const [newSubtitle, setNewSubtitle] = useState('');
+  const [editingCode, setEditingCode] = useState<string | null>(null);
+  const [editTitleDraft, setEditTitleDraft] = useState('');
+  const [editSubtitleDraft, setEditSubtitleDraft] = useState('');
+  const [confirmRemoveCode, setConfirmRemoveCode] = useState<string | null>(null);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [savingGroups, setSavingGroups] = useState(false);
+  const [groupError, setGroupError] = useState<string | null>(null);
+
+  const canManageGroups = Boolean(canEdit && onSaveMainGroups);
+
+  const openGroupManager = (mode: 'add' | 'remove') => {
+    setGroupModalMode(mode);
+    setNewCode(suggestNextGroupCode(groups));
+    setNewTitle('');
+    setNewSubtitle('');
+    setEditingCode(null);
+    setConfirmRemoveCode(mode === 'remove' ? currentGroupDef.code : null);
+    setConfirmReset(false);
+    setGroupError(null);
+    setGroupModalOpen(true);
+  };
+
+  const persistGroups = async (nextGroups: MainGroupDef[]) => {
+    if (!onSaveMainGroups) return;
+    setSavingGroups(true);
+    setGroupError(null);
+    try {
+      await onSaveMainGroups(nextGroups);
+      if (!nextGroups.some((g) => g.code === selectedGroupCode) && nextGroups[0]) {
+        onSelectGroupCode(nextGroups[0].code);
+      }
+    } catch (err) {
+      setGroupError(
+        err instanceof Error ? err.message : 'Gagal menyimpan perubahan daftar sub-menu.'
+      );
+    } finally {
+      setSavingGroups(false);
+    }
+  };
+
+  const handleAddMainGroup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanCode = newCode
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9_-]/g, '')
+      .slice(0, 8);
+    const cleanTitle = newTitle.trim().slice(0, 80);
+    const cleanSub = newSubtitle.trim().slice(0, 140);
+    if (!cleanCode) {
+      setGroupError('Kode sub-menu wajib diisi (huruf/angka, mis. 21).');
+      return;
+    }
+    if (!cleanTitle) {
+      setGroupError('Nama sub-menu wajib diisi (mis. Hydraulic System).');
+      return;
+    }
+    if (groups.some((g) => g.code.toUpperCase() === cleanCode)) {
+      setGroupError(`Kode "${cleanCode}" sudah ada pada daftar sub-menu.`);
+      return;
+    }
+    if (groups.length >= 60) {
+      setGroupError('Maksimal 60 sub-menu grup utama tercapai.');
+      return;
+    }
+
+    const nextGroups: MainGroupDef[] = [
+      ...groups,
+      {
+        code: cleanCode,
+        title: cleanTitle,
+        subtitle: cleanSub || `Komponen & dokumentasi ${cleanTitle}`,
+      },
+    ];
+    await persistGroups(nextGroups);
+    onSelectGroupCode(cleanCode);
+    setNewCode(suggestNextGroupCode(nextGroups));
+    setNewTitle('');
+    setNewSubtitle('');
+  };
+
+  const handleRemoveMainGroup = async (codeToRemove: string) => {
+    if (groups.length <= 1) {
+      setGroupError('Minimal harus tersisa 1 sub-menu grup utama.');
+      return;
+    }
+    const nextGroups = groups.filter((g) => g.code !== codeToRemove);
+    await persistGroups(nextGroups);
+    setConfirmRemoveCode(null);
+  };
+
+  const handleMoveMainGroup = async (index: number, delta: -1 | 1) => {
+    const nextIdx = index + delta;
+    if (nextIdx < 0 || nextIdx >= groups.length) return;
+    const copy = [...groups];
+    const [moved] = copy.splice(index, 1);
+    copy.splice(nextIdx, 0, moved);
+    await persistGroups(copy);
+  };
+
+  const handleSaveRenameGroup = async (code: string) => {
+    const cleanTitle = editTitleDraft.trim().slice(0, 80);
+    if (!cleanTitle) {
+      setGroupError('Nama sub-menu tidak boleh kosong.');
+      return;
+    }
+    const cleanSub = editSubtitleDraft.trim().slice(0, 140);
+    const nextGroups = groups.map((g) =>
+      g.code === code ? { ...g, title: cleanTitle, subtitle: cleanSub || g.subtitle } : g
+    );
+    await persistGroups(nextGroups);
+    setEditingCode(null);
+  };
+
+  const handleResetDefaultGroups = async () => {
+    await persistGroups([...SCANIA_MAIN_GROUPS]);
+    setConfirmReset(false);
+    setConfirmRemoveCode(null);
+  };
 
   return (
     <div className="flex flex-col lg:flex-row flex-1 min-w-0 min-h-0 h-full bg-white overflow-hidden print-expand">
@@ -79,35 +240,79 @@ export const ScaniaMultiShell: React.FC<ScaniaMultiShellProps> = ({
           </div>
         </div>
 
-        <div className="flex overflow-x-auto gap-1 px-2 py-1.5 border-b border-slate-200 bg-slate-50">
-          {SCANIA_MAIN_GROUPS.map((grp) => {
-            const isSelected = grp.code === selectedGroupCode;
-            const count = countsByGroup[grp.code] || 0;
-            return (
+        <div className="flex items-center gap-1 px-2 py-1.5 border-b border-slate-200 bg-slate-50">
+          <div className="flex-1 min-w-0 flex overflow-x-auto gap-1">
+            {groups.map((grp) => {
+              const isSelected = grp.code === selectedGroupCode;
+              const count = countsByGroup[grp.code] || 0;
+              return (
+                <button
+                  key={grp.code}
+                  type="button"
+                  title={`${grp.code} - ${groupTitlesOverride?.[grp.code] || grp.title} (${count})`}
+                  onClick={() => {
+                    onSelectGroupCode(grp.code);
+                    onToggleTree(true);
+                  }}
+                  className={`px-2 py-1 rounded text-xs font-mono shrink-0 cursor-pointer tabular-nums ${
+                    isSelected
+                      ? 'bg-[#041E42] text-white font-bold'
+                      : 'bg-white border border-slate-200 text-slate-700'
+                  }`}
+                >
+                  {grp.code}
+                </button>
+              );
+            })}
+          </div>
+          {canManageGroups && (
+            <div className="flex items-center gap-1 shrink-0 pl-1 border-l border-slate-200">
               <button
-                key={grp.code}
                 type="button"
-                title={`${grp.code} - ${groupTitlesOverride?.[grp.code] || grp.title} (${count})`}
-                onClick={() => {
-                  onSelectGroupCode(grp.code);
-                  onToggleTree(true);
-                }}
-                className={`px-2 py-1 rounded text-xs font-mono shrink-0 cursor-pointer tabular-nums ${
-                  isSelected
-                    ? 'bg-[#041E42] text-white font-bold'
-                    : 'bg-white border border-slate-200 text-slate-700'
-                }`}
+                onClick={() => openGroupManager('add')}
+                title="Tambah Sub-Menu Grup (Engine, Transmisi, dll)"
+                className="p-1.5 rounded bg-white border border-slate-300 text-[#041E42] hover:bg-slate-100 cursor-pointer"
               >
-                {grp.code}
+                <Plus className="w-3.5 h-3.5" />
               </button>
-            );
-          })}
+              <button
+                type="button"
+                onClick={() => openGroupManager('remove')}
+                disabled={groups.length <= 1}
+                title="Kurangi / Hapus Sub-Menu Grup"
+                className="p-1.5 rounded bg-white border border-slate-300 text-red-600 hover:bg-red-50 disabled:opacity-40 cursor-pointer"
+              >
+                <Minus className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
         </div>
 
         {treeOpen && (
           <div className="bg-white">
-            <div className="px-3.5 py-2 bg-[#9FAAB8] text-slate-900 text-xs font-bold">
-              {currentTitle}
+            <div className="px-3.5 py-2 bg-[#9FAAB8] text-slate-900 text-xs font-bold flex items-center justify-between gap-2">
+              <span className="truncate">{currentTitle}</span>
+              {canManageGroups && (
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => openGroupManager('add')}
+                    title="Tambah Sub-Menu Grup"
+                    className="p-0.5 rounded bg-white/80 hover:bg-white text-[#041E42] cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openGroupManager('remove')}
+                    disabled={groups.length <= 1}
+                    title="Kurangi / Hapus Sub-Menu Grup"
+                    className="p-0.5 rounded bg-white/80 hover:bg-white text-red-600 disabled:opacity-40 cursor-pointer"
+                  >
+                    <Minus className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
             </div>
             <div className="px-3 py-1.5 max-h-56 overflow-y-auto">
               {subgroups.length === 0 ? (
@@ -156,13 +361,13 @@ export const ScaniaMultiShell: React.FC<ScaniaMultiShellProps> = ({
         )}
       </div>
 
-      {/* Desktop Compact Scania Multi 00-20 Strip (fits neatly in 100vh) */}
+      {/* Desktop Compact Scania Multi Group Strip */}
       <aside
-        aria-label="Main Groups 00 sampai 20"
+        aria-label="Main Groups"
         className="hidden lg:flex w-[42px] shrink-0 bg-white border-r border-slate-200 flex-col justify-between h-full select-none no-print"
       >
         <div className="flex-1 overflow-y-auto divide-y divide-slate-200/70">
-          {SCANIA_MAIN_GROUPS.map((grp) => {
+          {groups.map((grp) => {
             const isSelected = grp.code === selectedGroupCode;
             const count = countsByGroup[grp.code] || 0;
             const grpTitle = groupTitlesOverride?.[grp.code] || grp.title;
@@ -191,11 +396,35 @@ export const ScaniaMultiShell: React.FC<ScaniaMultiShellProps> = ({
                     className="absolute left-0 top-0 bottom-0 w-[3px] bg-[#041E42]"
                   />
                 )}
-                <span>{grp.code}</span>
+                <span className="truncate px-0.5">{grp.code}</span>
               </button>
             );
           })}
         </div>
+
+        {canManageGroups && (
+          <div className="border-t border-slate-200 divide-y divide-slate-200 shrink-0 bg-slate-50/70">
+            <button
+              type="button"
+              onClick={() => openGroupManager('add')}
+              title="Tambah Sub-Menu Grup (Engine, Transmisi, dll)"
+              aria-label="Tambah Sub-Menu Grup"
+              className="w-full h-8 flex items-center justify-center text-[#041E42] hover:bg-slate-200/70 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => openGroupManager('remove')}
+              disabled={groups.length <= 1}
+              title="Kurangi / Hapus Sub-Menu Grup"
+              aria-label="Kurangi Sub-Menu Grup"
+              className="w-full h-8 flex items-center justify-center text-red-600 hover:bg-red-50 disabled:opacity-35 cursor-pointer"
+            >
+              <Minus className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
         <button
           type="button"
@@ -209,13 +438,36 @@ export const ScaniaMultiShell: React.FC<ScaniaMultiShellProps> = ({
 
       {/* Right Column: Slim Breadcrumb + Relative Body (with Floating Overlay Subgroup Tree) */}
       <div className="flex-1 min-w-0 min-h-0 flex flex-col h-full overflow-hidden print-expand">
-        {/* Compact Breadcrumb Bar (matching IMG_0066 & IMG_0063) */}
+        {/* Compact Breadcrumb Bar */}
         <div className="px-3.5 py-1.5 border-b border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2 shrink-0 no-print">
           <div className="min-w-0 flex items-center flex-wrap gap-1.5 text-xs">{breadcrumb}</div>
-          {canEdit && (extraHeaderActions || onAddSubgroup) && (
-            <div className="flex items-center gap-1.5 shrink-0">
-              {extraHeaderActions}
-              {onAddSubgroup && (
+          {(canEdit || canManageGroups) && (
+            <div className="flex items-center flex-wrap gap-1.5 shrink-0">
+              {canManageGroups && (
+                <div className="hidden sm:inline-flex items-center rounded border border-slate-200 bg-slate-50 overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => openGroupManager('add')}
+                    title="Tambah Sub-Menu Grup (Engine, Transmisi, dll)"
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-[#041E42] hover:bg-slate-200/70 cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>Grup</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openGroupManager('remove')}
+                    disabled={groups.length <= 1}
+                    title="Kurangi / Hapus Sub-Menu Grup"
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-red-600 border-l border-slate-200 hover:bg-red-50 disabled:opacity-40 cursor-pointer"
+                  >
+                    <Minus className="w-3 h-3" />
+                    <span>Grup</span>
+                  </button>
+                </div>
+              )}
+              {canEdit && extraHeaderActions}
+              {canEdit && onAddSubgroup && (
                 <button
                   type="button"
                   onClick={onAddSubgroup}
@@ -229,9 +481,11 @@ export const ScaniaMultiShell: React.FC<ScaniaMultiShellProps> = ({
           )}
         </div>
 
-        {topBanner && <div className="px-3.5 py-2 border-b border-slate-200 bg-slate-50 shrink-0">{topBanner}</div>}
+        {topBanner && (
+          <div className="px-3.5 py-2 border-b border-slate-200 bg-slate-50 shrink-0">{topBanner}</div>
+        )}
 
-        {/* Content Viewport with Floating Subgroup Tree Drawer (IMG_0063) */}
+        {/* Content Viewport with Floating Subgroup Tree Drawer */}
         <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden print-expand">
           {treeOpen && (
             <aside
@@ -302,9 +556,325 @@ export const ScaniaMultiShell: React.FC<ScaniaMultiShellProps> = ({
           )}
 
           {/* Active Workspace Content */}
-          <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-white print-expand">{children}</div>
+          <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-white print-expand">
+            {children}
+          </div>
         </div>
       </div>
+
+      {/* Main Group Sub-Menu Add/Remove Manager Modal */}
+      {groupModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/55 flex items-center justify-center p-3 sm:p-4 no-print">
+          <div className="bg-white border border-slate-200 rounded-xl max-w-2xl w-full max-h-[88vh] flex flex-col overflow-hidden shadow-xl">
+            <div className="px-5 py-3.5 bg-[#041E42] text-white flex items-center justify-between gap-3 shrink-0">
+              <div className="min-w-0">
+                <h3 className="text-sm sm:text-base font-bold">
+                  Kelola Sub-Menu Grup Utama (Engine, Transmisi, dll.)
+                </h3>
+                <p className="text-[11px] text-slate-300">
+                  Tambah, ubah nama, urutkan, atau kurangi daftar sub-menu di sisi kiri portal.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setGroupModalOpen(false)}
+                aria-label="Tutup pengelola sub-menu"
+                className="p-1.5 rounded text-slate-200 hover:bg-white/10 cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 sm:p-5 overflow-y-auto space-y-4 text-xs flex-1 min-h-0">
+              {groupError && (
+                <div className="p-2.5 rounded-md bg-red-50 border border-red-200 text-red-700 font-medium">
+                  {groupError}
+                </div>
+              )}
+
+              {/* Add Sub-Menu Form */}
+              <form
+                onSubmit={handleAddMainGroup}
+                className={`p-3.5 rounded-lg border space-y-2.5 ${
+                  groupModalMode === 'add'
+                    ? 'border-[#041E42]/30 bg-slate-50'
+                    : 'border-slate-200 bg-slate-50/60'
+                }`}
+              >
+                <div className="font-bold text-slate-800 flex items-center gap-1.5">
+                  <Plus className="w-3.5 h-3.5 text-[#041E42]" />
+                  <span>Tambah Sub-Menu Baru</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                  <div className="sm:col-span-3">
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      Kode
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={8}
+                      value={newCode}
+                      onChange={(e) => setNewCode(e.target.value)}
+                      placeholder="21"
+                      className="w-full border border-slate-300 bg-white rounded px-2.5 py-1.5 font-mono uppercase"
+                    />
+                  </div>
+                  <div className="sm:col-span-4">
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      Nama Sub-Menu
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={80}
+                      value={newTitle}
+                      onChange={(e) => setNewTitle(e.target.value)}
+                      placeholder="Mis. Hydraulic / PTO"
+                      className="w-full border border-slate-300 bg-white rounded px-2.5 py-1.5"
+                    />
+                  </div>
+                  <div className="sm:col-span-5">
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      Keterangan (Opsional)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={140}
+                      value={newSubtitle}
+                      onChange={(e) => setNewSubtitle(e.target.value)}
+                      placeholder="Ringkasan komponen grup"
+                      className="w-full border border-slate-300 bg-white rounded px-2.5 py-1.5"
+                    />
+                  </div>
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={savingGroups}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#041E42] hover:bg-[#0A2D5E] disabled:opacity-50 text-white rounded font-semibold cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>{savingGroups ? 'Menyimpan...' : 'Tambah Sub-Menu'}</span>
+                  </button>
+                </div>
+              </form>
+
+              {/* Active Main Groups List (with Edit, Move, Remove) */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-slate-800">
+                    Daftar Sub-Menu Aktif ({groups.length})
+                  </span>
+                  <span className="text-[11px] text-slate-500">
+                    Menghapus dari menu tidak menghapus data suku cadang/manual yang pernah disimpan.
+                  </span>
+                </div>
+
+                <div className="divide-y divide-slate-200 border border-slate-200 rounded-lg overflow-hidden">
+                  {groups.map((grp, idx) => {
+                    const count = countsByGroup[grp.code] || 0;
+                    const displayTitle = groupTitlesOverride?.[grp.code] || grp.title;
+                    const isEditingRow = editingCode === grp.code;
+                    const isConfirmDelete = confirmRemoveCode === grp.code;
+                    const isCurrent = grp.code === selectedGroupCode;
+
+                    return (
+                      <div
+                        key={grp.code}
+                        className={`p-2.5 flex flex-wrap items-center justify-between gap-2 ${
+                          isConfirmDelete
+                            ? 'bg-red-50/70'
+                            : isCurrent
+                            ? 'bg-slate-50'
+                            : 'bg-white'
+                        }`}
+                      >
+                        <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                          <span className="font-mono font-bold text-xs px-2 py-0.5 rounded bg-[#041E42] text-white shrink-0 tabular-nums">
+                            {grp.code}
+                          </span>
+                          {isEditingRow ? (
+                            <div className="flex-1 min-w-0 space-y-1.5">
+                              <input
+                                type="text"
+                                value={editTitleDraft}
+                                onChange={(e) => setEditTitleDraft(e.target.value)}
+                                className="w-full border border-slate-300 rounded px-2 py-1 text-xs font-semibold"
+                                placeholder="Nama sub-menu"
+                              />
+                              <input
+                                type="text"
+                                value={editSubtitleDraft}
+                                onChange={(e) => setEditSubtitleDraft(e.target.value)}
+                                className="w-full border border-slate-300 rounded px-2 py-1 text-[11px]"
+                                placeholder="Keterangan singkat"
+                              />
+                            </div>
+                          ) : (
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="font-semibold text-slate-900">{displayTitle}</span>
+                                <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+                                  ({count} item)
+                                </span>
+                                {isCurrent && (
+                                  <span className="text-[10px] font-semibold text-[#0284C7]">
+                                    • Aktif
+                                  </span>
+                                )}
+                              </div>
+                              {grp.subtitle && (
+                                <p className="text-[11px] text-slate-500 truncate">{grp.subtitle}</p>
+                              )}
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          {isEditingRow ? (
+                            <>
+                              <button
+                                type="button"
+                                disabled={savingGroups}
+                                onClick={() => void handleSaveRenameGroup(grp.code)}
+                                className="inline-flex items-center gap-1 px-2 py-1 bg-[#041E42] text-white rounded text-[11px] font-semibold cursor-pointer"
+                              >
+                                <Check className="w-3 h-3" />
+                                <span>Simpan</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingCode(null)}
+                                className="px-2 py-1 border border-slate-300 bg-white rounded text-[11px] font-semibold cursor-pointer"
+                              >
+                                Batal
+                              </button>
+                            </>
+                          ) : isConfirmDelete ? (
+                            <>
+                              <button
+                                type="button"
+                                disabled={savingGroups || groups.length <= 1}
+                                onClick={() => void handleRemoveMainGroup(grp.code)}
+                                className="px-2.5 py-1 bg-red-600 hover:bg-red-700 text-white rounded text-[11px] font-semibold cursor-pointer"
+                              >
+                                {count > 0 ? `Yakin Hapus (${count} data)` : 'Yakin Hapus'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmRemoveCode(null)}
+                                className="px-2 py-1 border border-slate-300 bg-white rounded text-[11px] font-semibold cursor-pointer"
+                              >
+                                Batal
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                disabled={idx === 0 || savingGroups}
+                                onClick={() => void handleMoveMainGroup(idx, -1)}
+                                title="Geser naik"
+                                className="p-1 rounded border border-slate-200 hover:bg-slate-100 disabled:opacity-35 cursor-pointer"
+                              >
+                                <ArrowUp className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={idx === groups.length - 1 || savingGroups}
+                                onClick={() => void handleMoveMainGroup(idx, 1)}
+                                title="Geser turun"
+                                className="p-1 rounded border border-slate-200 hover:bg-slate-100 disabled:opacity-35 cursor-pointer"
+                              >
+                                <ArrowDown className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingCode(grp.code);
+                                  setEditTitleDraft(displayTitle);
+                                  setEditSubtitleDraft(grp.subtitle || '');
+                                  setConfirmRemoveCode(null);
+                                }}
+                                title="Ubah nama sub-menu"
+                                className="p-1 rounded border border-slate-200 text-slate-700 hover:bg-slate-100 cursor-pointer"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={groups.length <= 1 || savingGroups}
+                                onClick={() => {
+                                  if (count === 0) {
+                                    void handleRemoveMainGroup(grp.code);
+                                  } else {
+                                    setConfirmRemoveCode(grp.code);
+                                  }
+                                }}
+                                title={
+                                  groups.length <= 1
+                                    ? 'Minimal 1 sub-menu harus tersedia'
+                                    : 'Kurangi / hapus sub-menu ini'
+                                }
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-red-200 text-red-600 hover:bg-red-50 disabled:opacity-35 cursor-pointer text-[11px] font-semibold"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                <span className="hidden sm:inline">Hapus</span>
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0 text-xs">
+              <div>
+                {confirmReset ? (
+                  <div className="flex items-center gap-2">
+                    <span className="text-slate-700 font-medium">
+                      Kembalikan daftar grup standar 00–20?
+                    </span>
+                    <button
+                      type="button"
+                      disabled={savingGroups}
+                      onClick={() => void handleResetDefaultGroups()}
+                      className="px-2.5 py-1 bg-[#041E42] text-white rounded font-semibold cursor-pointer"
+                    >
+                      Ya, Reset Standar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmReset(false)}
+                      className="px-2.5 py-1 border border-slate-300 bg-white rounded font-semibold cursor-pointer"
+                    >
+                      Batal
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmReset(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-300 bg-white hover:bg-slate-100 rounded font-semibold text-slate-700 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Reset Standar (00–20)</span>
+                  </button>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setGroupModalOpen(false)}
+                className="px-4 py-1.5 bg-[#041E42] text-white rounded font-semibold cursor-pointer"
+              >
+                Selesai
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

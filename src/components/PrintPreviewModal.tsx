@@ -163,6 +163,25 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({ doc, onClo
                   {doc.summary}
                 </p>
               )}
+              {doc.diagrams && doc.diagrams.length > 0 && (
+                <div className="space-y-3">
+                  <h5 className="font-bold text-[#041E42]">Gambar &amp; Diagram Prosedur</h5>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {doc.diagrams.map((d, idx) => (
+                      <div key={idx} className="p-2.5 border border-slate-200 rounded-lg text-center bg-white">
+                        <img
+                          src={d.url}
+                          alt={d.caption || doc.title}
+                          className="max-h-64 w-auto max-w-full mx-auto object-contain"
+                        />
+                        {d.caption && (
+                          <p className="mt-1.5 text-[11px] text-slate-600">{d.caption}</p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
               {doc.specs.length > 0 && (
                 <div>
                   <h5 className="font-bold text-[#041E42] mb-1.5">Spesifikasi &amp; Torsi</h5>
