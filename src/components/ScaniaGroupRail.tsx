@@ -50,7 +50,7 @@ export const ScaniaMultiShell: React.FC<ScaniaMultiShellProps> = ({
   const currentTitle = groupTitlesOverride?.[selectedGroupCode] || currentGroupDef.title;
 
   return (
-    <div className="flex flex-col lg:flex-row flex-1 min-w-0 min-h-0 h-full bg-white overflow-hidden">
+    <div className="flex flex-col lg:flex-row flex-1 min-w-0 min-h-0 h-full bg-white overflow-hidden print-expand">
       {/* Mobile Compact Group Strip + Collapsible Tree */}
       <div className="lg:hidden border-b border-slate-200">
         <div className="px-3 py-2 bg-[#041E42] text-white flex items-center justify-between gap-2">
@@ -208,7 +208,7 @@ export const ScaniaMultiShell: React.FC<ScaniaMultiShellProps> = ({
       </aside>
 
       {/* Right Column: Slim Breadcrumb + Relative Body (with Floating Overlay Subgroup Tree) */}
-      <div className="flex-1 min-w-0 min-h-0 flex flex-col h-full overflow-hidden">
+      <div className="flex-1 min-w-0 min-h-0 flex flex-col h-full overflow-hidden print-expand">
         {/* Compact Breadcrumb Bar (matching IMG_0066 & IMG_0063) */}
         <div className="px-3.5 py-1.5 border-b border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2 shrink-0 no-print">
           <div className="min-w-0 flex items-center flex-wrap gap-1.5 text-xs">{breadcrumb}</div>
@@ -232,7 +232,7 @@ export const ScaniaMultiShell: React.FC<ScaniaMultiShellProps> = ({
         {topBanner && <div className="px-3.5 py-2 border-b border-slate-200 bg-slate-50 shrink-0">{topBanner}</div>}
 
         {/* Content Viewport with Floating Subgroup Tree Drawer (IMG_0063) */}
-        <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
+        <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden print-expand">
           {treeOpen && (
             <aside
               aria-label={`Sub-menu ${currentTitle}`}
@@ -302,7 +302,7 @@ export const ScaniaMultiShell: React.FC<ScaniaMultiShellProps> = ({
           )}
 
           {/* Active Workspace Content */}
-          <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-white">{children}</div>
+          <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-white print-expand">{children}</div>
         </div>
       </div>
     </div>

@@ -1736,7 +1736,7 @@ function MainPortal() {
     canContribute;
 
   return (
-    <div className="h-[100dvh] overflow-hidden bg-[#F4F6F9] flex flex-col">
+    <div className="h-[100dvh] overflow-hidden bg-[#F4F6F9] flex flex-col print-expand">
       <TopHeader
         portalTitle={effectiveMeta.portalTitle}
         userEmail={userEmail}
@@ -1862,7 +1862,7 @@ function MainPortal() {
       )}
 
       {/* Main Content Workspace (Bounded 100dvh Full-Bleed Shell for Independent Pane Scrolling) */}
-      <main className="flex-1 min-h-0 w-full px-0 py-0 overflow-hidden flex flex-col">
+      <main className="flex-1 min-h-0 w-full px-0 py-0 overflow-hidden flex flex-col print-expand">
         {!hasAnyAccessibleView ? (
           <div className="bg-white border border-slate-200 rounded-xl p-10 text-center max-w-lg mx-auto my-8">
             <ShieldAlert className="w-10 h-10 text-amber-600 mx-auto" />
@@ -1874,7 +1874,7 @@ function MainPortal() {
             </p>
           </div>
         ) : (
-          <div className="flex-1 min-h-0 flex items-stretch bg-white">
+          <div className="flex-1 min-h-0 flex items-stretch bg-white print-expand">
             {/* Scania Left Main Menu: Expanded (Icon + Label) -> Collapses to Icon-Only on Click & Opens Sub-Menu */}
             <aside
               aria-label="Menu Utama Portal SS9"
@@ -2022,7 +2022,7 @@ function MainPortal() {
               </button>
             </aside>
 
-            <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
+            <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden print-expand">
             {activeModule === 'parts' && isModuleAllowed('parts') && (
               <PartsExplorer
                 selectedGroupCode={selectedGroupCode}
@@ -2083,7 +2083,7 @@ function MainPortal() {
               activeModule === 'picklist' ||
               activeModule === 'contributions' ||
               activeModule === 'editor_control') && (
-              <div className="bg-white p-4 lg:p-5 flex-1 min-h-0 overflow-y-auto">
+              <div className="bg-white p-4 lg:p-5 flex-1 min-h-0 overflow-y-auto print-expand">
                 {activeModule === 'maintenance' && isModuleAllowed('maintenance') && (
                   <MaintenanceView
                     items={maintenance}

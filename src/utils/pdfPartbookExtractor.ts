@@ -7,12 +7,7 @@ import {
   compressCanvasToWebpDataUrl,
   sanitizeSvgToDataUrl,
 } from '../services/portalService';
-import {
-  isSvgWrappingOnlyRasterImage,
-  svgStringToDataUrl,
-  traceCanvasRegionToSvgDataUrl,
-  traceImageDataToSvgString,
-} from './rasterToVectorSvg';
+import { isSvgWrappingOnlyRasterImage } from './rasterToVectorSvg';
 import { PartCalloutHotspot } from '../types';
 
 function resolvePolyfilledPdfWorkerSrc(rawWorkerUrl: string): string {
@@ -1025,20 +1020,27 @@ export function cropCanvasRegionToDataUrl(
   outCanvas.height = dh;
   const ctx = outCanvas.getContext('2d');
   if (!ctx) {
+    outCanvas.width = 0;
+    outCanvas.height = 0;
     throw new Error('Canvas context tidak tersedia untuk crop.');
   }
-  ctx.fillStyle = '#FFFFFF';
-  ctx.fillRect(0, 0, dw, dh);
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(sourceCanvas, sx, sy, sw, sh, 0, 0, dw, dh);
+  try {
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, dw, dh);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(sourceCanvas, sx, sy, sw, sh, 0, 0, dw, dh);
 
-  return compressCanvasToWebpDataUrl(outCanvas, options?.targetMaxChars ?? 105000);
+    return compressCanvasToWebpDataUrl(outCanvas, options?.targetMaxChars ?? 650000);
+  } finally {
+    outCanvas.width = 0;
+    outCanvas.height = 0;
+  }
 }
 
 export interface VectorSvgExtractionResult {
   dataUrl: string;
-  format: 'svg';
+  format: 'svg' | 'image';
   vectorPathCount: number;
   textCount: number;
   sizeKb: number;
@@ -2303,7 +2305,7 @@ export async function extractPdfRegionToSvgWithMuPdfDoc(params: {
   fallbackCanvas?: HTMLCanvasElement | null;
   maxSvgChars?: number;
   onProgress?: (pct: number, label: string) => void;
-}): Promise<VectorSvgExtractionResult> {
+}): Promise<VectorSvgExtractionResult | null> {
   const {
     mupdf,
     doc,
@@ -2502,15 +2504,18 @@ export async function extractPdfRegionToSvgWithMuPdfDoc(params: {
 
     const displayList = dl;
 
-    const vectorizeMuPdfCropToSvg = (reasonNote: string): VectorSvgExtractionResult => {
-      // Render exact cropped region at crisp high-DPI directly from MuPDF DisplayList first
-      // so small callout numbers & thin strokes aren't limited by full-page preview canvas resolution.
-      if (displayList) {
+    const extractMuPdfRasterCropToImageUrl = (
+      reasonNote: string
+    ): VectorSvgExtractionResult => {
+      // Render exact cropped region at crisp high-DPI directly from MuPDF DisplayList
+      // and store as a sharp raster WebP image (no lossy contour tracing).
+      if (displayList && typeof document !== 'undefined') {
         const targetMaxDim = 2400;
-        const pixScale = Math.min(5.0, targetMaxDim / Math.max(10, vbW, vbH));
+        const pixScale = Math.min(4.5, targetMaxDim / Math.max(10, vbW, vbH));
         const pixW = Math.max(4, Math.round(vbW * pixScale));
         const pixH = Math.max(4, Math.round(vbH * pixScale));
         const pix = new mupdf.Pixmap(mupdf.ColorSpace.DeviceRGB, [0, 0, pixW, pixH], true);
+        const tmpCanvas = document.createElement('canvas');
         try {
           pix.clear(255);
           const drawDev = new mupdf.DrawDevice(
@@ -2527,48 +2532,50 @@ export async function extractPdfRegionToSvgWithMuPdfDoc(params: {
             drawDev.destroy();
           }
           const rawPixels = pix.getPixels();
-          const rgba = new Uint8ClampedArray(
-            rawPixels.buffer,
-            rawPixels.byteOffset,
-            rawPixels.byteLength
-          );
-          const traced = traceImageDataToSvgString({
-            width: pix.getWidth(),
-            height: pix.getHeight(),
-            data: rgba,
-          });
-          const svgUrl = svgStringToDataUrl(traced.svgString);
-          return {
-            dataUrl: svgUrl,
-            format: 'svg',
-            vectorPathCount: traced.pathCount,
-            textCount: 0,
-            sizeKb: Math.round(svgUrl.length / 1024),
-            note: reasonNote,
-          };
+          const copy = new Uint8ClampedArray(rawPixels.length);
+          copy.set(rawPixels);
+          const actualW = pix.getWidth();
+          const actualH = pix.getHeight();
+          tmpCanvas.width = actualW;
+          tmpCanvas.height = actualH;
+          const tctx = tmpCanvas.getContext('2d');
+          if (tctx) {
+            tctx.putImageData(new ImageData(copy, actualW, actualH), 0, 0);
+            const imgUrl = compressCanvasToWebpDataUrl(tmpCanvas, 900_000, 0.78);
+            return {
+              dataUrl: imgUrl,
+              format: 'image',
+              vectorPathCount: 0,
+              textCount: 0,
+              sizeKb: Math.round(imgUrl.length / 1024),
+              note: reasonNote,
+            };
+          }
         } catch (pixErr) {
-          console.warn('MuPDF high-DPI crop render fallback:', pixErr);
+          console.warn('MuPDF high-DPI raster crop fallback:', pixErr);
         } finally {
+          tmpCanvas.width = 0;
+          tmpCanvas.height = 0;
           pix.destroy();
         }
       }
 
       if (fallbackCanvas) {
-        const traced = traceCanvasRegionToSvgDataUrl(fallbackCanvas, crop, {
-          maxSvgChars: Math.min(maxSvgChars, 2_000_000),
-          initialMaxDim: 1440,
+        const imgUrl = cropCanvasRegionToDataUrl(fallbackCanvas, crop, {
+          maxOutputDim: 2200,
+          targetMaxChars: 900_000,
         });
         return {
-          dataUrl: traced.dataUrl,
-          format: 'svg',
-          vectorPathCount: traced.vectorPathCount,
+          dataUrl: imgUrl,
+          format: 'image',
+          vectorPathCount: 0,
           textCount: 0,
-          sizeKb: Math.round(traced.dataUrl.length / 1024),
+          sizeKb: Math.round(imgUrl.length / 1024),
           note: reasonNote,
         };
       }
 
-      throw new Error('DisplayList MuPDF tidak tersedia untuk vektorisasi.');
+      throw new Error('DisplayList MuPDF tidak tersedia untuk mengekstrak gambar.');
     };
 
     onProgress?.(42, 'Mengekstrak jalur vektor asli PDF...');
@@ -2906,7 +2913,9 @@ export async function extractPdfRegionToSvgWithMuPdfDoc(params: {
       }
     };
 
-    const tryNativeTextMode = (textOpt: 'text=path' | 'text=text'): VectorSvgExtractionResult | null => {
+    const tryNativeTextMode = (
+      textOpt: 'text=path' | 'text=text'
+    ): VectorSvgExtractionResult | null => {
       // Try crop-trimmed device first (smallest output), then direct C/WASM DisplayList->SVG
       const rawMuPdfSvg =
         runMuPdfSvgWriter(textOpt, true) ?? runMuPdfSvgWriter(textOpt, false);
@@ -2920,9 +2929,9 @@ export async function extractPdfRegionToSvgWithMuPdfDoc(params: {
 
       try {
         const svgDataUrl = sanitizeSvgToDataUrl(baseRawSvg, maxSvgChars);
-        if (isSvgWrappingOnlyRasterImage(svgDataUrl)) {
-          return vectorizeMuPdfCropToSvg(
-            'Halaman PDF ini hanya berisi gambar scan/foto (tanpa garis vektor asli), otomatis ditracing resolusi tinggi ke Vektor SVG.'
+        if (vectorCount <= 4 && textCount === 0 && isSvgWrappingOnlyRasterImage(svgDataUrl)) {
+          return extractMuPdfRasterCropToImageUrl(
+            'Halaman PDF ini hanya berisi gambar scan/foto (tanpa garis vektor asli); diimpor langsung sebagai gambar resolusi tinggi.'
           );
         }
         return {
@@ -2936,6 +2945,16 @@ export async function extractPdfRegionToSvgWithMuPdfDoc(params: {
         return null;
       }
     };
+
+    if (isPureRasterScan) {
+      onProgress?.(68, 'Mengekstrak gambar scan PDF resolusi tinggi...');
+      await yieldUiFrame();
+      const rasterRes = extractMuPdfRasterCropToImageUrl(
+        'Area PDF ini berisi gambar scan/foto (tanpa garis vektor asli); diimpor langsung sebagai gambar resolusi tinggi.'
+      );
+      onProgress?.(82, 'Gambar siap.');
+      return rasterRes;
+    }
 
     onProgress?.(68, 'Memverifikasi Vektor SVG asli PDF...');
     await yieldUiFrame();
@@ -2955,13 +2974,18 @@ export async function extractPdfRegionToSvgWithMuPdfDoc(params: {
       return nativeTextRes;
     }
 
-    onProgress?.(76, 'Merender ulang diagram sangat rapat ke Vektor SVG...');
-    await yieldUiFrame();
-    const compactRes = vectorizeMuPdfCropToSvg(
-      `Diagram memiliki ${vectorCount.toLocaleString()} elemen sangat rapat; dioptimalkan menjadi Vektor SVG ringkas untuk iPad.`
-    );
-    onProgress?.(82, 'Vektor SVG selesai.');
-    return compactRes;
+    if (vectorCount === 0 && textCount === 0) {
+      onProgress?.(76, 'Mengekstrak gambar resolusi tinggi...');
+      await yieldUiFrame();
+      const rasterRes = extractMuPdfRasterCropToImageUrl(
+        'Area crop berisi gambar; diimpor langsung sebagai gambar resolusi tinggi.'
+      );
+      onProgress?.(82, 'Gambar siap.');
+      return rasterRes;
+    }
+
+    // Native vectors exist but MuPDF SVG writer failed: let caller fall back to PDF.js native vector ops
+    return null;
   } finally {
     try {
       dl?.destroy();
@@ -2980,7 +3004,7 @@ export async function estimatePdfRegionSvgSizeBytes(
   pdfDoc: PDFDocumentProxy,
   pageNumber: number,
   crop: NormalizedCropRect
-): Promise<{ estimatedBytes: number; kind: 'native_vector' | 'raster_trace' } | null> {
+): Promise<{ estimatedBytes: number; kind: 'native_vector' | 'raster_image' } | null> {
   try {
     const muHandle = await getOrOpenMuPdfDocument(pdfDoc);
     if (!muHandle) return null;
@@ -3064,9 +3088,9 @@ export async function estimatePdfRegionSvgSizeBytes(
       const looksRasterOnly = pathCount <= 4 && textOps === 0 && rasterImages > 0;
       if (looksRasterOnly) {
         const approxRasterBytes = Math.round(
-          Math.max(120 * 1024, Math.min(1.8 * 1024 * 1024, (vw * vh * 1.4)))
+          Math.max(120 * 1024, Math.min(900 * 1024, vw * vh * 1.1))
         );
-        return { estimatedBytes: approxRasterBytes, kind: 'raster_trace' };
+        return { estimatedBytes: approxRasterBytes, kind: 'raster_image' };
       }
 
       // Rough realistic base64 SVG byte estimate: ~220 chars per vector path + ~650 per text block
@@ -3105,7 +3129,7 @@ export async function extractPdfRegionToSvgDataUrl(
     onProgress?.(10, 'Memuat mesin vektor PDF...');
     const muHandle = await getOrOpenMuPdfDocument(pdfDoc);
     if (muHandle) {
-      return await extractPdfRegionToSvgWithMuPdfDoc({
+      const muRes = await extractPdfRegionToSvgWithMuPdfDoc({
         mupdf: muHandle.mupdf,
         doc: muHandle.doc,
         pageNumber,
@@ -3114,6 +3138,7 @@ export async function extractPdfRegionToSvgDataUrl(
         maxSvgChars,
         onProgress,
       });
+      if (muRes) return muRes;
     }
   } catch (muErr) {
     console.warn('MuPDF SVG extraction fallback to PDF.js operator parser:', muErr);
@@ -3134,18 +3159,18 @@ export async function extractPdfRegionToSvgDataUrl(
   const vh = Math.max(10, clampCropVal(crop.h) * viewport.height);
   const vpTransform = viewport.transform as [number, number, number, number, number, number];
 
-  const vectorizeCanvasFallback = (reasonNote?: string): VectorSvgExtractionResult | null => {
+  const cropCanvasImageFallback = (reasonNote?: string): VectorSvgExtractionResult | null => {
     if (!fallbackCanvas || fallbackCanvas.width < 4 || fallbackCanvas.height < 4) return null;
-    const traced = traceCanvasRegionToSvgDataUrl(fallbackCanvas, crop, {
-      maxSvgChars: Math.min(maxSvgChars, 1_500_000),
-      initialMaxDim: 1120,
+    const imgUrl = cropCanvasRegionToDataUrl(fallbackCanvas, crop, {
+      maxOutputDim: 2200,
+      targetMaxChars: 900_000,
     });
     return {
-      dataUrl: traced.dataUrl,
-      format: 'svg',
-      vectorPathCount: traced.vectorPathCount,
+      dataUrl: imgUrl,
+      format: 'image',
+      vectorPathCount: 0,
       textCount: 0,
-      sizeKb: Math.round(traced.dataUrl.length / 1024),
+      sizeKb: Math.round(imgUrl.length / 1024),
       note: reasonNote,
     };
   };
@@ -3173,17 +3198,17 @@ export async function extractPdfRegionToSvgDataUrl(
       (built.cropRasterImageCount > 0 || (built.rasterImageOpCount > 0 && built.vectorPathCount === 0)) &&
       built.textCount < 3
     ) {
-      const tracedRes = vectorizeCanvasFallback(
-        'Area PDF ini berisi gambar scan/raster, otomatis ditracing menjadi Vektor SVG.'
+      const imgRes = cropCanvasImageFallback(
+        'Area PDF ini berisi gambar scan/foto; diimpor langsung sebagai gambar resolusi tinggi.'
       );
-      if (tracedRes) return tracedRes;
+      if (imgRes) return imgRes;
     }
 
     if (built.vectorPathCount === 0 && built.textCount === 0) {
-      const tracedRes = vectorizeCanvasFallback(
-        'Area crop tidak memiliki objek vektor native, otomatis ditracing menjadi Vektor SVG.'
+      const imgRes = cropCanvasImageFallback(
+        'Area crop tidak memiliki objek vektor native; diimpor langsung sebagai gambar.'
       );
-      if (tracedRes) return tracedRes;
+      if (imgRes) return imgRes;
     }
 
     try {
@@ -3197,17 +3222,17 @@ export async function extractPdfRegionToSvgDataUrl(
       };
     } catch {
       if (decimals === 1) {
-        const tracedRes = vectorizeCanvasFallback(
-          `Diagram memiliki ${built.vectorPathCount.toLocaleString()} garis; dioptimalkan menjadi Vektor SVG ringkas untuk iPad.`
+        const imgRes = cropCanvasImageFallback(
+          `Diagram memiliki ${built.vectorPathCount.toLocaleString()} garis; diimpor sebagai gambar resolusi tinggi.`
         );
-        if (tracedRes) return tracedRes;
+        if (imgRes) return imgRes;
       }
     }
   }
 
-  const finalTraced = vectorizeCanvasFallback('Dikonversi menjadi Vektor SVG.');
-  if (finalTraced) return finalTraced;
-  throw new Error('Gagal mengekstrak vektor SVG dari halaman PDF.');
+  const finalImg = cropCanvasImageFallback('Diimpor sebagai gambar resolusi tinggi.');
+  if (finalImg) return finalImg;
+  throw new Error('Gagal mengekstrak diagram dari halaman PDF.');
 }
 
 function clampCropVal(n: number): number {

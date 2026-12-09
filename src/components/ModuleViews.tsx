@@ -27,7 +27,12 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { CsvImportModal } from './CsvImportModal';
+import { PrintPreviewModal } from './PrintPreviewModal';
 import { VinScopeInputs } from './VinScopeInputs';
+import {
+  PrintableDocumentSpec,
+  triggerPortalPrint,
+} from '../utils/printPortalDocument';
 import {
   PartLinkedText,
   RelatedPartNumbersBar,
@@ -151,6 +156,7 @@ export const ManualsView: React.FC<{
   const [includeVinsText, setIncludeVinsText] = useState('');
   const [excludeVinsText, setExcludeVinsText] = useState('');
   const [saving, setSaving] = useState(false);
+  const [printPreviewDoc, setPrintPreviewDoc] = useState<PrintableDocumentSpec | null>(null);
 
   const vehicleFilteredItems = useMemo(() => {
     return items.filter((m) =>
@@ -386,7 +392,7 @@ export const ManualsView: React.FC<{
       >
 
         {/* Selected Manual Procedure Card with Scania WSM 4-Tab Bar */}
-        <div className="flex-1 min-h-0 overflow-y-auto p-4 lg:p-5 bg-white">
+        <div className="flex-1 min-h-0 overflow-y-auto p-4 lg:p-5 bg-white print-expand">
           {!active ? (
             <div className="py-12 text-center">
               <BookOpen className="w-10 h-10 text-slate-300 mx-auto" />
@@ -439,7 +445,43 @@ export const ManualsView: React.FC<{
                   {canPrintExport && (
                     <button
                       type="button"
-                      onClick={() => window.print()}
+                      onClick={() => {
+                        const tabLabelMap = {
+                          work: 'Work description',
+                          function: 'Function description',
+                          spec: 'Specification',
+                          overview: 'Overview',
+                        } as const;
+                        const doc: PrintableDocumentSpec = {
+                          kind: 'manual',
+                          title: active.title,
+                          docCode: active.docCode,
+                          tabLabel: tabLabelMap[wsmTab],
+                          metaLine: [
+                            `Grup ${active.groupCode} (${currentGroupDef.title})`,
+                            active.specialTools ? `Special Tools: ${active.specialTools}` : '',
+                            activeVin ? `VIN ${activeVin}` : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' · '),
+                          summary: [
+                            active.safetyWarning ? `PERINGATAN KESELAMATAN: ${active.safetyWarning}` : '',
+                            wsmTab === 'function'
+                              ? active.functionDescription || ''
+                              : wsmTab === 'overview'
+                              ? active.overview || ''
+                              : '',
+                          ]
+                            .filter(Boolean)
+                            .join('\n\n'),
+                          steps: active.steps,
+                          specs: active.torques.map((t) => ({
+                            label: t.component,
+                            value: [t.spec, t.note].filter(Boolean).join(' — '),
+                          })),
+                        };
+                        triggerPortalPrint(() => setPrintPreviewDoc(doc));
+                      }}
                       title="Cetak Prosedur"
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-[#0284C7]/40 rounded text-xs font-semibold text-[#041E42] hover:bg-slate-50 cursor-pointer"
                     >
@@ -881,6 +923,8 @@ export const ManualsView: React.FC<{
           </div>
         </div>
       )}
+
+      <PrintPreviewModal doc={printPreviewDoc} onClose={() => setPrintPreviewDoc(null)} />
     </>
   );
 };
@@ -1330,8 +1374,8 @@ export const WiringView: React.FC<{
     setSaveError(null);
     try {
       const url = await compressImageFileToDataUrl(file, {
-        maxSvgDataUrlLength: 8_000_000,
-        targetWebpChars: 100000,
+        maxSvgDataUrlLength: 60_000_000,
+        targetWebpChars: 750_000,
       });
       setSchematicUrl(url);
     } catch (err) {
@@ -2758,7 +2802,7 @@ export const FlatRatesView: React.FC<{
   };
 
   return (
-    <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+    <div className="bg-white border border-slate-200 rounded-xl overflow-hidden print-expand">
       <div className="px-5 py-4 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-base sm:text-lg font-bold text-slate-900">
@@ -3023,6 +3067,7 @@ export const PickListView: React.FC<{
   const [editingQtyId, setEditingQtyId] = useState<string | null>(null);
   const [qtyDraft, setQtyDraft] = useState<string>('1');
   const [confirmClear, setConfirmClear] = useState(false);
+  const [printPreviewDoc, setPrintPreviewDoc] = useState<PrintableDocumentSpec | null>(null);
 
   const triggerCopy = async (key: string, text: string) => {
     const ok = await copyTextToClipboard(text);
@@ -3074,7 +3119,7 @@ export const PickListView: React.FC<{
   };
 
   return (
-    <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+    <div className="bg-white border border-slate-200 rounded-xl overflow-hidden print-expand">
       <div className="px-5 py-4 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-base sm:text-lg font-bold text-slate-900">
@@ -3138,7 +3183,22 @@ export const PickListView: React.FC<{
               <button
                 type="button"
                 disabled={items.length === 0}
-                onClick={() => window.print()}
+                onClick={() => {
+                  const doc: PrintableDocumentSpec = {
+                    kind: 'picklist',
+                    title: 'Workshop Pick List (Daftar Permintaan Suku Cadang)',
+                    subtitle: `${items.length} jenis suku cadang`,
+                    rows: items.map((i) => ({
+                      partNumber: i.partNumber,
+                      description: i.description,
+                      groupCode: i.groupCode,
+                      assemblyTitle: i.assemblyTitle,
+                      quantity: i.quantity,
+                      note: i.note,
+                    })),
+                  };
+                  triggerPortalPrint(() => setPrintPreviewDoc(doc));
+                }}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#041E42] hover:bg-[#0A2D5E] disabled:opacity-50 text-white rounded-md text-xs font-semibold cursor-pointer"
               >
                 <Printer className="w-3.5 h-3.5" />
@@ -3158,7 +3218,7 @@ export const PickListView: React.FC<{
           </p>
         </div>
       ) : (
-        <div className="overflow-x-auto">
+        <div className="overflow-x-auto print-expand">
           <table className="w-full text-left text-xs select-text">
             <thead className="border-b border-slate-200 bg-slate-50/70 text-slate-600">
               <tr>
@@ -3351,6 +3411,8 @@ export const PickListView: React.FC<{
           </div>
         </div>
       )}
+
+      <PrintPreviewModal doc={printPreviewDoc} onClose={() => setPrintPreviewDoc(null)} />
     </div>
   );
 };

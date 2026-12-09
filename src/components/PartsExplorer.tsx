@@ -21,7 +21,12 @@ import {
 } from 'lucide-react';
 import { CsvImportModal } from './CsvImportModal';
 import { PdfPartbookExtractorModal } from './PdfPartbookExtractorModal';
+import { PrintPreviewModal } from './PrintPreviewModal';
 import { VinScopeInputs } from './VinScopeInputs';
+import {
+  PrintableDocumentSpec,
+  triggerPortalPrint,
+} from '../utils/printPortalDocument';
 import {
   formatVinListInput,
   matchesVehicleAndVin,
@@ -228,6 +233,7 @@ export const PartsExplorer: React.FC<PartsExplorerProps> = ({
   const [saving, setSaving] = useState(false);
   const [asmSaveError, setAsmSaveError] = useState<string | null>(null);
   const [bomSaveError, setBomSaveError] = useState<string | null>(null);
+  const [printPreviewDoc, setPrintPreviewDoc] = useState<PrintableDocumentSpec | null>(null);
 
   const currentGroupDef =
     SCANIA_MAIN_GROUPS.find((g) => g.code === selectedGroupCode) || SCANIA_MAIN_GROUPS[1];
@@ -395,6 +401,36 @@ export const PartsExplorer: React.FC<PartsExplorerProps> = ({
     );
   }, [activeAssembly, activeVin]);
 
+  const handlePrintDiagram = () => {
+    if (!activeAssembly) return;
+    const selectedVehicle = vehicles.find((v) => v.id === selectedVehicleId);
+    const vehicleLabel = selectedVehicle
+      ? `${selectedVehicle.modelSeries}${activeVin ? ` · VIN ${activeVin}` : ''}`
+      : activeVin
+      ? `VIN ${activeVin}`
+      : 'Semua Model Truk';
+    const doc: PrintableDocumentSpec = {
+      kind: 'parts',
+      title: `${activeAssembly.subgroupCode} — ${activeAssembly.title}`,
+      subtitle: `Grup ${selectedGroupCode} (${currentGroupTitle}) · ${vehicleLabel}`,
+      diagramUrl: resolvedActiveDiagramUrl || IMG_ENGINE_EXPLODED,
+      diagramCaption: activeAssembly.diagramCaption || undefined,
+      rows: visibleBom.map((row) => ({
+        pos: row.pos,
+        partNumber: row.partNumber,
+        description: row.description,
+        qty: row.qty,
+        note: [
+          row.supersession && row.supersession !== '-' ? `Repl: ${row.supersession}` : '',
+          row.note || '',
+        ]
+          .filter(Boolean)
+          .join(' · '),
+      })),
+    };
+    triggerPortalPrint(() => setPrintPreviewDoc(doc));
+  };
+
   // Search results across ALL groups when globalQuery is non-empty
   const crossGroupMatches = useMemo(() => {
     const q = globalQuery.trim().toLowerCase();
@@ -466,8 +502,8 @@ export const PartsExplorer: React.FC<PartsExplorerProps> = ({
     setAsmSaveError(null);
     try {
       const compressed = await compressImageFileToDataUrl(file, {
-        maxSvgDataUrlLength: 8_000_000,
-        targetWebpChars: 105000,
+        maxSvgDataUrlLength: 60_000_000,
+        targetWebpChars: 750_000,
       });
       setAsmDiagramUrl(compressed);
     } catch (err) {
@@ -992,10 +1028,10 @@ export const PartsExplorer: React.FC<PartsExplorerProps> = ({
           </div>
         ) : (
           /* Compact Scania Multi Edge-to-Edge Split View (Independent Diagram + Independent Scrollable BOM) */
-          <div className="flex-1 min-h-0 grid grid-cols-1 grid-rows-[minmax(180px,38%)_minmax(0,1fr)] md:landscape:grid-cols-12 md:landscape:grid-rows-none lg:grid-cols-12 lg:grid-rows-none overflow-hidden bg-white">
+          <div className="flex-1 min-h-0 grid grid-cols-1 grid-rows-[minmax(180px,38%)_minmax(0,1fr)] md:landscape:grid-cols-12 md:landscape:grid-rows-none lg:grid-cols-12 lg:grid-rows-none overflow-hidden bg-white print-stack print-expand">
             {/* Exploded Diagram Pane (Left) */}
-            <div className="md:landscape:col-span-6 lg:col-span-6 xl:col-span-5 h-full border-b md:landscape:border-b-0 md:landscape:border-r lg:border-b-0 lg:border-r border-slate-200 flex flex-col min-h-0 overflow-hidden bg-white">
-              <div className="px-3 py-1.5 border-b border-slate-100 flex items-center justify-between gap-2 shrink-0">
+            <div className="md:landscape:col-span-6 lg:col-span-6 xl:col-span-5 h-full border-b md:landscape:border-b-0 md:landscape:border-r lg:border-b-0 lg:border-r border-slate-200 flex flex-col min-h-0 overflow-hidden bg-white print-expand">
+              <div className="px-3 py-1.5 border-b border-slate-100 flex items-center justify-between gap-2 shrink-0 no-print">
                 <div className="flex items-center gap-1 shrink-0">
                   <button
                     type="button"
@@ -1029,11 +1065,12 @@ export const PartsExplorer: React.FC<PartsExplorerProps> = ({
                 <div className="flex items-center gap-1 shrink-0 no-print">
                   <button
                     type="button"
-                    onClick={() => window.print()}
-                    title="Cetak Diagram"
-                    className="p-1 rounded hover:bg-slate-100 text-slate-700 cursor-pointer"
+                    onClick={handlePrintDiagram}
+                    title="Cetak Diagram & Daftar Part"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold bg-white border border-slate-300 rounded hover:bg-slate-100 text-slate-700 cursor-pointer"
                   >
-                    <Printer className="w-4 h-4" />
+                    <Printer className="w-3.5 h-3.5" />
+                    <span>Cetak</span>
                   </button>
 
                   {canEdit && (
@@ -1317,7 +1354,7 @@ export const PartsExplorer: React.FC<PartsExplorerProps> = ({
               <div
                 ref={diagramScrollRef}
                 style={{ touchAction: 'pan-x pan-y' }}
-                className="flex-1 min-h-0 overflow-auto overscroll-contain [-webkit-overflow-scrolling:touch] p-2 bg-white select-none"
+                className="flex-1 min-h-0 overflow-auto overscroll-contain [-webkit-overflow-scrolling:touch] p-2 bg-white select-none print-expand"
               >
                 <div
                   style={
@@ -1369,8 +1406,8 @@ export const PartsExplorer: React.FC<PartsExplorerProps> = ({
                       }}
                       className={
                         zoom !== 1 && diagramBaseSize
-                          ? 'w-full h-full block border border-slate-100 bg-white object-contain select-none'
-                          : 'max-h-[55vh] md:landscape:max-h-[calc(100dvh-185px)] lg:max-h-[calc(100dvh-195px)] w-auto max-w-full block border border-slate-100 bg-white object-contain select-none'
+                          ? 'w-full h-full block border border-slate-100 bg-white object-contain select-none print-diagram-img'
+                          : 'max-h-[55vh] md:landscape:max-h-[calc(100dvh-185px)] lg:max-h-[calc(100dvh-195px)] w-auto max-w-full block border border-slate-100 bg-white object-contain select-none print-diagram-img'
                       }
                     />
 
@@ -1446,7 +1483,7 @@ export const PartsExplorer: React.FC<PartsExplorerProps> = ({
             </div>
 
             {/* Compact Right BOM Table Pane (Part Number List) */}
-            <div className="md:landscape:col-span-6 lg:col-span-6 xl:col-span-7 h-full flex flex-col min-h-0 overflow-hidden bg-white">
+            <div className="md:landscape:col-span-6 lg:col-span-6 xl:col-span-7 h-full flex flex-col min-h-0 overflow-hidden bg-white print-expand">
               <div className="px-3.5 py-2 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
                 <div className="flex items-center gap-3 min-w-0">
                   <h2 className="text-sm font-bold text-[#041E42] truncate">
@@ -1456,7 +1493,7 @@ export const PartsExplorer: React.FC<PartsExplorerProps> = ({
                   <button
                     type="button"
                     onClick={() => setTechInfoOpen((v) => !v)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 bg-[#FACC15] hover:bg-[#EAB308] text-slate-950 rounded text-[11px] font-bold shrink-0 cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 bg-[#FACC15] hover:bg-[#EAB308] text-slate-950 rounded text-[11px] font-bold shrink-0 cursor-pointer no-print"
                   >
                     {techInfoOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
                     <span>Technical information</span>
@@ -1464,7 +1501,7 @@ export const PartsExplorer: React.FC<PartsExplorerProps> = ({
                 </div>
 
                 {canEdit && (
-                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0 no-print">
                     <button
                       type="button"
                       onClick={() => {
@@ -1553,7 +1590,7 @@ export const PartsExplorer: React.FC<PartsExplorerProps> = ({
                 </div>
               )}
 
-              <div className="flex-1 min-h-0 overflow-y-auto overflow-x-auto overscroll-contain [-webkit-overflow-scrolling:touch]">
+              <div className="flex-1 min-h-0 overflow-y-auto overflow-x-auto overscroll-contain [-webkit-overflow-scrolling:touch] print-expand">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead className="sticky top-0 z-10 bg-slate-100">
                     <tr className="border-b border-slate-200 text-slate-700 font-bold">
@@ -2211,6 +2248,8 @@ export const PartsExplorer: React.FC<PartsExplorerProps> = ({
           await onSaveGroupAssemblies(selectedGroupCode, currentGroupTitle, nextAssemblies);
         }}
       />
+
+      <PrintPreviewModal doc={printPreviewDoc} onClose={() => setPrintPreviewDoc(null)} />
     </>
   );
 };

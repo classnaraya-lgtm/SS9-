@@ -35,6 +35,7 @@ import {
   ExtractedBomDraft,
   LoadedPdfSession,
   NormalizedCropRect,
+  cropCanvasRegionToDataUrl,
   estimatePdfRegionSvgSizeBytes,
   extractPdfCalloutHotspots,
   extractPdfPageTextAndBom,
@@ -43,7 +44,6 @@ import {
   parsePartbookLinesToBom,
   renderPdfPageToCanvas,
 } from '../utils/pdfPartbookExtractor';
-import { traceCanvasRegionToSvgDataUrl } from '../utils/rasterToVectorSvg';
 
 function formatBytesKbMb(bytes: number): string {
   const safe = Math.max(0, Math.round(bytes));
@@ -250,11 +250,11 @@ export const PdfPartbookExtractorModal: React.FC<PdfPartbookExtractorModalProps>
   const [estimatedImportInfo, setEstimatedImportInfo] = useState<{
     cropKey: string;
     estimatedBytes: number;
-    kind: 'native_vector' | 'raster_trace';
+    kind: 'native_vector' | 'raster_image';
   } | null>(null);
   const [showAdvancedPdfOpts, setShowAdvancedPdfOpts] = useState<boolean>(false);
   const [extractionMeta, setExtractionMeta] = useState<{
-    format: 'svg';
+    format: 'svg' | 'image';
     vectorPathCount?: number;
     textCount?: number;
     note?: string;
@@ -469,27 +469,27 @@ export const PdfPartbookExtractorModal: React.FC<PdfPartbookExtractorModalProps>
       const canvas = canvasRef.current;
       if (imageMode) {
         if (!canvas || canvas.width < 10 || canvas.height < 10) {
-          throw new Error('Gambar belum siap untuk dikonversi ke Vektor SVG.');
+          throw new Error('Gambar belum siap untuk di-crop dan disimpan.');
         }
         setExtractingVector(true);
         try {
-          onProgress?.(30, 'Menelusuri kontur gambar resolusi tinggi ke Vektor SVG...');
+          onProgress?.(40, 'Menyiapkan gambar resolusi tinggi...');
           await new Promise<void>((resolve) => setTimeout(resolve, 0));
-          const traced = traceCanvasRegionToSvgDataUrl(canvas, rect, {
-            maxSvgChars: 2_500_000,
-            initialMaxDim: 1920,
+          const imgUrl = cropCanvasRegionToDataUrl(canvas, rect, {
+            maxOutputDim: 2200,
+            targetMaxChars: 900_000,
           });
-          if (previewRequestIdRef.current !== reqId) return traced.dataUrl;
-          setCroppedPreviewUrl(traced.dataUrl);
+          if (previewRequestIdRef.current !== reqId) return imgUrl;
+          setCroppedPreviewUrl(imgUrl);
           setRenderedVectorCropKey(cropKey);
           setExtractionMeta({
-            format: 'svg',
-            vectorPathCount: traced.vectorPathCount,
+            format: 'image',
+            vectorPathCount: 0,
             textCount: 0,
-            note: 'Gambar dikonversi ke Vektor SVG resolusi tinggi.',
+            note: 'Gambar diimpor langsung sebagai gambar resolusi tinggi (tanpa konversi vektor).',
           });
-          onProgress?.(82, 'Konversi Vektor SVG selesai.');
-          return traced.dataUrl;
+          onProgress?.(82, 'Gambar siap diimpor.');
+          return imgUrl;
         } finally {
           if (previewRequestIdRef.current === reqId) {
             setExtractingVector(false);
@@ -513,34 +513,34 @@ export const PdfPartbookExtractorModal: React.FC<PdfPartbookExtractorModalProps>
         setCroppedPreviewUrl(res.dataUrl);
         setRenderedVectorCropKey(cropKey);
         setExtractionMeta({
-          format: 'svg',
+          format: res.format,
           vectorPathCount: res.vectorPathCount,
           textCount: res.textCount,
           note: res.note,
         });
         return res.dataUrl;
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Gagal mengekstrak gambar vektor PDF.';
+        const msg = err instanceof Error ? err.message : 'Gagal mengekstrak diagram PDF.';
         if (canvas && canvas.width >= 10 && canvas.height >= 10) {
-          onProgress?.(70, 'Mengoptimalkan fallback Vektor SVG...');
-          const traced = traceCanvasRegionToSvgDataUrl(canvas, rect, {
-            maxSvgChars: 2_000_000,
-            initialMaxDim: 1600,
+          onProgress?.(70, 'Menyiapkan fallback gambar resolusi tinggi...');
+          const imgUrl = cropCanvasRegionToDataUrl(canvas, rect, {
+            maxOutputDim: 2200,
+            targetMaxChars: 900_000,
           });
           if (previewRequestIdRef.current === reqId) {
-            setCroppedPreviewUrl(traced.dataUrl);
+            setCroppedPreviewUrl(imgUrl);
             setRenderedVectorCropKey(cropKey);
             setExtractionMeta({
-              format: 'svg',
-              vectorPathCount: traced.vectorPathCount,
+              format: 'image',
+              vectorPathCount: 0,
               textCount: 0,
-              note: `${msg} Dikonversi otomatis ke Vektor SVG.`,
+              note: `${msg} Diimpor sebagai gambar resolusi tinggi.`,
             });
           }
-          return traced.dataUrl;
+          return imgUrl;
         }
         if (previewRequestIdRef.current === reqId) {
-          setExtractionMeta({ format: 'svg', note: msg });
+          setExtractionMeta({ format: 'image', note: msg });
         }
         throw err;
       } finally {
@@ -555,15 +555,13 @@ export const PdfPartbookExtractorModal: React.FC<PdfPartbookExtractorModalProps>
   const handleManualVectorPreview = useCallback(async () => {
     if (!currentCropKey || extractingVector || saving) return;
     setSaveError(null);
-    setRenderProgress({ pct: 10, label: 'Memulai pratinjau Vektor SVG maksimal...' });
+    setRenderProgress({ pct: 10, label: 'Menyiapkan pratinjau hasil crop...' });
     try {
       await renderMaxVectorForCrop(cropRect, pageNumber, currentCropKey, (pct, label) => {
         setRenderProgress({ pct, label });
       });
     } catch (err) {
-      setSaveError(
-        err instanceof Error ? err.message : 'Gagal merender pratinjau Vektor SVG.'
-      );
+      setSaveError(err instanceof Error ? err.message : 'Gagal merender pratinjau diagram.');
     } finally {
       setRenderProgress(null);
     }
@@ -956,11 +954,14 @@ export const PdfPartbookExtractorModal: React.FC<PdfPartbookExtractorModalProps>
       });
     } else if (readyImage && imageMode) {
       const areaFrac = Math.max(0.08, Math.min(1, cropRect.w * cropRect.h));
-      const estBytes = Math.max(60 * 1024, Math.round(imageMode.blob.size * areaFrac * 1.45));
+      const estBytes = Math.max(
+        60 * 1024,
+        Math.min(900 * 1024, Math.round(imageMode.blob.size * areaFrac * 1.1))
+      );
       setEstimatedImportInfo({
         cropKey: currentCropKey,
         estimatedBytes: estBytes,
-        kind: 'raster_trace',
+        kind: 'raster_image',
       });
     }
 
@@ -1548,7 +1549,9 @@ export const PdfPartbookExtractorModal: React.FC<PdfPartbookExtractorModalProps>
         if (!hasRenderedCurrentVector || !finalDiagramUrl) {
           setRenderProgress({
             pct: 8,
-            label: 'Menyiapkan area crop untuk ekstrak Vektor SVG asli...',
+            label: imageMode
+              ? 'Menyiapkan gambar area crop...'
+              : 'Menyiapkan area crop PDF...',
           });
           await new Promise<void>((resolve) => setTimeout(resolve, 0));
           finalDiagramUrl = await renderMaxVectorForCrop(
@@ -1584,7 +1587,7 @@ export const PdfPartbookExtractorModal: React.FC<PdfPartbookExtractorModalProps>
                 allowOcrFallback: true,
                 discoverNumericCallouts: false,
                 forceOcrFallback: Boolean(
-                  ocrUsed || activeEstimatedImport?.kind === 'raster_trace'
+                  ocrUsed || activeEstimatedImport?.kind === 'raster_image'
                 ),
                 fallbackCanvas: canvasRef.current,
                 onProgress: (pct, label) => {
@@ -2073,8 +2076,8 @@ export const PdfPartbookExtractorModal: React.FC<PdfPartbookExtractorModalProps>
                     <div className="flex flex-wrap items-center gap-1.5">
                       {!isBomOnlyMode && (
                         <span className="px-2 py-0.5 rounded bg-[#041E42] text-white text-[11px] font-semibold whitespace-nowrap">
-                          {activeEstimatedImport?.kind === 'raster_trace'
-                            ? 'Scan Gambar'
+                          {imageMode || activeEstimatedImport?.kind === 'raster_image'
+                            ? 'Gambar Asli'
                             : 'Vektor Asli'}
                         </span>
                       )}
@@ -2254,9 +2257,13 @@ export const PdfPartbookExtractorModal: React.FC<PdfPartbookExtractorModalProps>
                           {renderProgress
                             ? renderProgress.label
                             : extractingVector
-                            ? 'Mengambil Vektor SVG asli PDF...'
+                            ? imageMode
+                              ? 'Menyiapkan gambar...'
+                              : 'Mengambil Vektor SVG asli PDF...'
                             : hasRenderedCurrentVector
-                            ? 'Vektor SVG Siap Diimpor'
+                            ? extractionMeta?.format === 'image'
+                              ? 'Gambar Asli Siap Diimpor'
+                              : 'Vektor SVG Asli Siap Diimpor'
                             : 'Area Terpilih — Siap Diimpor'}
                         </div>
                         {showAdvancedPdfOpts &&
@@ -2269,7 +2276,7 @@ export const PdfPartbookExtractorModal: React.FC<PdfPartbookExtractorModalProps>
                               onClick={() => void handleManualVectorPreview()}
                               className="px-2 py-0.5 rounded border border-[#041E42]/30 bg-white hover:bg-slate-100 text-[10px] font-semibold text-[#041E42] cursor-pointer"
                             >
-                              Pratinjau Vektor Sekarang
+                              Pratinjau Hasil Crop
                             </button>
                           )}
                       </div>
@@ -2302,7 +2309,7 @@ export const PdfPartbookExtractorModal: React.FC<PdfPartbookExtractorModalProps>
                         <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px]">
                           {hasRenderedCurrentVector ? (
                             <span className="inline-flex items-center gap-1.5 font-mono tabular-nums font-semibold text-[#041E42] bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
-                              Ukuran gambar saat diimpor: {formatBytesKbMb(renderedImportBytes)}
+                              Ukuran saat diimpor: {formatBytesKbMb(renderedImportBytes)}
                             </span>
                           ) : activeEstimatedImport ? (
                             <span className="inline-flex items-center gap-1.5 font-mono tabular-nums font-semibold text-[#041E42] bg-sky-50 border border-sky-200 px-2 py-0.5 rounded">
@@ -2312,7 +2319,11 @@ export const PdfPartbookExtractorModal: React.FC<PdfPartbookExtractorModalProps>
                             <span className="text-slate-500">Menghitung perkiraan ukuran...</span>
                           )}
                           <span className="text-slate-500">
-                            {activeEstimatedImport?.kind === 'raster_trace'
+                            {hasRenderedCurrentVector
+                              ? extractionMeta?.format === 'image'
+                                ? 'Format: Gambar Resolusi Tinggi'
+                                : 'Format: Vektor Asli SVG'
+                              : imageMode || activeEstimatedImport?.kind === 'raster_image'
                               ? 'Sumber: Gambar / Scan'
                               : 'Sumber: Vektor Asli PDF'}
                           </span>
@@ -2322,7 +2333,9 @@ export const PdfPartbookExtractorModal: React.FC<PdfPartbookExtractorModalProps>
                       {!renderProgress && !pinScanProgress && (
                         <p className="text-[11px] text-slate-500 mt-1 leading-snug">
                           {hasRenderedCurrentVector
-                            ? 'Vektor SVG asli siap diimpor dan tetap tajam hingga zoom 1000%.'
+                            ? extractionMeta?.format === 'image'
+                              ? 'Gambar asli siap diimpor apa adanya dengan kualitas tajam.'
+                              : 'Vektor SVG asli siap diimpor dan tetap tajam hingga zoom 1000%.'
                             : 'Tekan Scan OCR untuk otomatis mendeteksi semua Pin Callout, lalu klik Tambahkan untuk menyimpan.'}
                         </p>
                       )}
@@ -3137,7 +3150,7 @@ export const PdfPartbookExtractorModal: React.FC<PdfPartbookExtractorModalProps>
                   : isBomOnlyMode
                   ? `Masukkan ${selectedBomCount} Part ke Daftar`
                   : targetMode === 'update_active'
-                  ? 'Perbarui & Render Vektor'
+                  ? 'Perbarui & Simpan'
                   : `Tambahkan ke Grup ${selectedGroupCode}`}
               </span>
             </button>

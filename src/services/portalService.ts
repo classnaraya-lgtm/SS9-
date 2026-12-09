@@ -37,9 +37,7 @@ import {
   createInitialPortalMeta,
 } from '../data/scaniaStructure';
 import {
-  convertImageUrlToSvgDataUrl,
   isSvgWrappingOnlyRasterImage,
-  traceCanvasToSvgDataUrl,
 } from '../utils/rasterToVectorSvg';
 import {
   AccessGrant,
@@ -1126,72 +1124,103 @@ function encodeUtf8ToBase64(text: string): string {
   return btoa(binary);
 }
 
-export function sanitizeSvgToDataUrl(rawSvg: string, maxDataUrlLength = 8_000_000): string {
-  const parser = new DOMParser();
-  const doc = parser.parseFromString(rawSvg, 'image/svg+xml');
-  const parserErr = doc.querySelector('parsererror');
-  const root = doc.documentElement;
-  if (parserErr || !root || root.tagName.toLowerCase() !== 'svg') {
+function fastSanitizeLargeSvg(rawSvg: string): string {
+  const trimmed = rawSvg.trim();
+  const svgStartIdx = trimmed.search(/<svg\b/i);
+  const svgEndIdx = trimmed.search(/<\/svg>\s*$/i);
+  if (svgStartIdx < 0 || svgEndIdx < 0) {
     throw new Error('Berkas SVG tidak valid atau rusak.');
   }
-
-  const blockedTags = new Set([
-    'script',
-    'foreignobject',
-    'iframe',
-    'object',
-    'embed',
-    'audio',
-    'video',
-  ]);
-
-  const walkAndClean = (el: Element) => {
-    const children = Array.from(el.children);
-    for (const child of children) {
-      if (blockedTags.has(child.tagName.toLowerCase())) {
-        child.remove();
-        continue;
-      }
-      walkAndClean(child);
-    }
-
-    for (const attr of Array.from(el.attributes)) {
-      const name = attr.name.toLowerCase();
-      const val = attr.value.trim();
-      if (name.startsWith('on')) {
-        el.removeAttribute(attr.name);
-        continue;
-      }
-      if (
-        (name === 'href' || name === 'xlink:href' || name === 'src') &&
-        /^(javascript:|vbscript:|data:text\/html)/i.test(val)
-      ) {
-        el.removeAttribute(attr.name);
-        continue;
-      }
-      if (name === 'style' && /(expression\s*\(|javascript:|url\s*\(\s*['"]?\s*https?:)/i.test(val)) {
-        el.removeAttribute(attr.name);
-      }
-    }
-
-    if (el.tagName.toLowerCase() === 'style' && el.textContent) {
-      el.textContent = el.textContent.replace(
-        /(expression\s*\([^)]*\)|javascript:|url\s*\(\s*['"]?\s*https?:[^)]*\))/gi,
-        ''
-      );
-    }
-  };
-
-  walkAndClean(root);
-  if (!root.getAttribute('xmlns')) {
-    root.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
-  }
-
-  const serialized = new XMLSerializer()
-    .serializeToString(root)
+  const svgSlice = trimmed
+    .slice(svgStartIdx)
     .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<\s*(script|foreignobject|iframe|object|embed|audio|video)\b[^>]*>[\s\S]*?<\/\s*\1\s*>/gi, '')
+    .replace(/<\s*(script|foreignobject|iframe|object|embed|audio|video)\b[^>]*\/\s*>/gi, '')
+    .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/(href|xlink:href|src)\s*=\s*(?:"\s*(?:javascript:|vbscript:|data:text\/html)[^"]*"|'\s*(?:javascript:|vbscript:|data:text\/html)[^']*')/gi, '')
     .replace(/>\s+</g, '><')
     .trim();
+
+  if (!/^<svg\b/i.test(svgSlice)) {
+    throw new Error('Berkas SVG tidak valid atau rusak.');
+  }
+  if (!/\bxmlns\s*=/i.test(svgSlice.slice(0, svgSlice.indexOf('>') + 1))) {
+    return svgSlice.replace(/^<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+  }
+  return svgSlice;
+}
+
+export function sanitizeSvgToDataUrl(rawSvg: string, maxDataUrlLength = 8_000_000): string {
+  let serialized = '';
+  if (rawSvg.length > 1_500_000) {
+    serialized = fastSanitizeLargeSvg(rawSvg);
+  } else {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(rawSvg, 'image/svg+xml');
+    const parserErr = doc.querySelector('parsererror');
+    const root = doc.documentElement;
+    if (parserErr || !root || root.tagName.toLowerCase() !== 'svg') {
+      throw new Error('Berkas SVG tidak valid atau rusak.');
+    }
+
+    const blockedTags = new Set([
+      'script',
+      'foreignobject',
+      'iframe',
+      'object',
+      'embed',
+      'audio',
+      'video',
+    ]);
+
+    const walkAndClean = (el: Element) => {
+      const children = Array.from(el.children);
+      for (const child of children) {
+        if (blockedTags.has(child.tagName.toLowerCase())) {
+          child.remove();
+          continue;
+        }
+        walkAndClean(child);
+      }
+
+      for (const attr of Array.from(el.attributes)) {
+        const name = attr.name.toLowerCase();
+        const val = attr.value.trim();
+        if (name.startsWith('on')) {
+          el.removeAttribute(attr.name);
+          continue;
+        }
+        if (
+          (name === 'href' || name === 'xlink:href' || name === 'src') &&
+          /^(javascript:|vbscript:|data:text\/html)/i.test(val)
+        ) {
+          el.removeAttribute(attr.name);
+          continue;
+        }
+        if (name === 'style' && /(expression\s*\(|javascript:|url\s*\(\s*['"]?\s*https?:)/i.test(val)) {
+          el.removeAttribute(attr.name);
+        }
+      }
+
+      if (el.tagName.toLowerCase() === 'style' && el.textContent) {
+        el.textContent = el.textContent.replace(
+          /(expression\s*\([^)]*\)|javascript:|url\s*\(\s*['"]?\s*https?:[^)]*\))/gi,
+          ''
+        );
+      }
+    };
+
+    walkAndClean(root);
+    if (!root.getAttribute('xmlns')) {
+      root.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    }
+
+    serialized = new XMLSerializer()
+      .serializeToString(root)
+      .replace(/<!--[\s\S]*?-->/g, '')
+      .replace(/>\s+</g, '><')
+      .trim();
+  }
 
   const dataUrl = `data:image/svg+xml;base64,${encodeUtf8ToBase64(serialized)}`;
   if (dataUrl.length > maxDataUrlLength) {
@@ -1206,16 +1235,16 @@ export function sanitizeSvgToDataUrl(rawSvg: string, maxDataUrlLength = 8_000_00
 
 export function compressCanvasToWebpDataUrl(
   canvas: HTMLCanvasElement,
-  targetMaxChars = 85000,
-  minQuality = 0.3
+  targetMaxChars = 650000,
+  minQuality = 0.65
 ): string {
-  const testWebp = canvas.toDataURL('image/webp', 0.78);
+  const testWebp = canvas.toDataURL('image/webp', 0.85);
   const mime = testWebp.startsWith('data:image/webp') ? 'image/webp' : 'image/jpeg';
 
-  let quality = 0.84;
+  let quality = 0.9;
   let dataUrl = canvas.toDataURL(mime, quality);
   while (dataUrl.length > targetMaxChars && quality > minQuality) {
-    quality = Number((quality - 0.08).toFixed(2));
+    quality = Number((quality - 0.06).toFixed(2));
     dataUrl = canvas.toDataURL(mime, quality);
   }
   return dataUrl;
@@ -1225,27 +1254,33 @@ export async function compressImageFileToDataUrl(
   file: File,
   options?: { maxSvgDataUrlLength?: number; targetWebpChars?: number }
 ): Promise<string> {
-  const maxSvgLimit = Math.max(options?.maxSvgDataUrlLength ?? 1_500_000, 800_000);
+  const maxSvgLimit = Math.max(options?.maxSvgDataUrlLength ?? 60_000_000, 8_000_000);
   const isSvg =
     file.type === 'image/svg+xml' || file.name.toLowerCase().endsWith('.svg');
 
   if (isSvg) {
     const rawText = await file.text();
-    const sanitized = sanitizeSvgToDataUrl(rawText, Math.max(maxSvgLimit, 8_000_000));
-    if (!isSvgWrappingOnlyRasterImage(sanitized)) {
-      return sanitized;
-    }
-    return convertImageUrlToSvgDataUrl(sanitized, { maxSvgChars: maxSvgLimit });
+    return sanitizeSvgToDataUrl(rawText, maxSvgLimit);
   }
 
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error('Gagal membaca berkas gambar.'));
     reader.onload = () => {
+      const originalDataUrl = String(reader.result);
       const img = new Image();
       img.onerror = () => reject(new Error('Format gambar tidak valid.'));
       img.onload = () => {
-        const maxDim = 1440;
+        const maxDim = 2200;
+        const targetChars = Math.max(options?.targetWebpChars ?? 750_000, 650_000);
+        // Preserve original bitmap file verbatim when already compact and within 2200px
+        if (
+          Math.max(img.width, img.height) <= maxDim &&
+          originalDataUrl.length <= targetChars
+        ) {
+          resolve(originalDataUrl);
+          return;
+        }
         const scale = Math.min(1, maxDim / Math.max(1, img.width, img.height));
         const w = Math.max(1, Math.round(img.width * scale));
         const h = Math.max(1, Math.round(img.height * scale));
@@ -1253,28 +1288,27 @@ export async function compressImageFileToDataUrl(
         canvas.width = w;
         canvas.height = h;
         try {
-          const ctx = canvas.getContext('2d', { willReadFrequently: true });
+          const ctx = canvas.getContext('2d');
           if (!ctx) {
             reject(new Error('Canvas context tidak tersedia.'));
             return;
           }
           ctx.fillStyle = '#FFFFFF';
           ctx.fillRect(0, 0, w, h);
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = 'high';
           ctx.drawImage(img, 0, 0, w, h);
 
-          const traced = traceCanvasToSvgDataUrl(canvas, {
-            maxSvgChars: maxSvgLimit,
-            initialMaxDim: maxDim,
-          });
-          resolve(traced.dataUrl);
+          const compressed = compressCanvasToWebpDataUrl(canvas, targetChars, 0.72);
+          resolve(compressed);
         } catch (err) {
-          reject(err instanceof Error ? err : new Error('Gagal mengonversi gambar ke vektor SVG.'));
+          reject(err instanceof Error ? err : new Error('Gagal memproses berkas gambar.'));
         } finally {
           canvas.width = 0;
           canvas.height = 0;
         }
       };
-      img.src = String(reader.result);
+      img.src = originalDataUrl;
     };
     reader.readAsDataURL(file);
   });

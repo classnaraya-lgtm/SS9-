@@ -267,7 +267,7 @@ export const TechnicalImagePickerInput: React.FC<{
       <div className="flex flex-wrap items-center gap-2">
         <label className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-slate-300 hover:bg-slate-100 rounded-md font-semibold text-slate-700 cursor-pointer">
           <Upload className="w-3.5 h-3.5" />
-          <span>{uploading ? 'Mengonversi Vektor SVG...' : 'Unggah Foto / Diagram -> Vektor SVG'}</span>
+          <span>{uploading ? 'Memproses gambar...' : 'Unggah Foto / Diagram / SVG'}</span>
           <input
             type="file"
             accept="image/*,.svg"

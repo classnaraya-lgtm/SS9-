@@ -9,11 +9,6 @@ import {
   UserRole,
   ViewerContribution,
 } from '../types';
-import {
-  convertImageUrlToSvgDataUrl,
-  isAlreadyTrueVectorSvgUrl,
-  isCoarseStaircaseSvgUrl,
-} from '../utils/rasterToVectorSvg';
 
 const DB_NAME = `portal_ss9_offline_${firebaseConfig.firestoreDatabaseId || 'default'}`;
 const DB_VERSION = 1;
@@ -540,12 +535,6 @@ function hasAnyInlineOrRasterImageInSection(sec: PortalSection<unknown>): boolea
     const rec = item as { diagramUrl?: string; schematicUrl?: string; imageUrl?: string };
     for (const val of [rec.diagramUrl, rec.schematicUrl, rec.imageUrl]) {
       if (!val || typeof val !== 'string') continue;
-      if (
-        val.startsWith('data:image/') &&
-        (!isAlreadyTrueVectorSvgUrl(val) || isCoarseStaircaseSvgUrl(val))
-      ) {
-        return true;
-      }
       if (shouldExternalizeMediaString(val)) {
         return true;
       }
@@ -631,11 +620,7 @@ export async function loadLocalPortalBootSummary(): Promise<LocalPortalBootSumma
         rawConfig = cfgReq.result as Partial<LocalPortalConfig> | undefined;
         const metaVehicles = rawConfig?.portalMeta?.vehicles || [];
         for (const veh of metaVehicles) {
-          if (
-            veh?.imageUrl &&
-            veh.imageUrl.startsWith('data:image/') &&
-            (!isAlreadyTrueVectorSvgUrl(veh.imageUrl) || isCoarseStaircaseSvgUrl(veh.imageUrl))
-          ) {
+          if (veh?.imageUrl && shouldExternalizeMediaString(veh.imageUrl)) {
             needsVectorMigration = true;
           }
         }
@@ -653,11 +638,7 @@ export async function loadLocalPortalBootSummary(): Promise<LocalPortalBootSumma
         if (Array.isArray(contribReq.result)) {
           contributions = contribReq.result as ViewerContribution[];
           for (const c of contributions) {
-            if (
-              c?.imageUrl &&
-              c.imageUrl.startsWith('data:image/') &&
-              (!isAlreadyTrueVectorSvgUrl(c.imageUrl) || isCoarseStaircaseSvgUrl(c.imageUrl))
-            ) {
+            if (c?.imageUrl && shouldExternalizeMediaString(c.imageUrl)) {
               needsVectorMigration = true;
             }
           }
@@ -767,48 +748,11 @@ export async function loadLocalPortalBootSummary(): Promise<LocalPortalBootSumma
 }
 
 /**
- * Lightweight post-boot check for any non-vector raster media stored in med:*
- * Reads one key at a time outside boot transactions to keep RAM and IDB latency flat.
+ * Raster images are now kept natively as raster images and SVGs stay natively as SVG.
+ * No post-boot raster-to-vector tracing is needed.
  */
 export async function checkHasUnvectorizedMediaInIdb(): Promise<boolean> {
-  const db = await openLocalDb();
-  if (!db) return false;
-  try {
-    const medKeys: string[] = await new Promise((resolve) => {
-      try {
-        const tx = db.transaction(STORE_NAME, 'readonly');
-        const store = tx.objectStore(STORE_NAME);
-        const range =
-          typeof IDBKeyRange !== 'undefined'
-            ? IDBKeyRange.bound(MED_PREFIX, `${MED_PREFIX}\uffff`)
-            : undefined;
-        const req = store.getAllKeys(range);
-        req.onsuccess = () =>
-          resolve((req.result || []).map(String).filter((k) => k.startsWith(MED_PREFIX)));
-        req.onerror = () => resolve([]);
-      } catch {
-        resolve([]);
-      }
-    });
-
-    for (const key of medKeys) {
-      const rawVal = await readSingleKey(db, key);
-      const val = await decompressStoredMediaValue(rawVal);
-      if (
-        val.startsWith('data:image/') &&
-        (!isAlreadyTrueVectorSvgUrl(val) || isCoarseStaircaseSvgUrl(val))
-      ) {
-        return true;
-      }
-    }
-    return false;
-  } finally {
-    try {
-      db.close();
-    } catch {
-      // Ignore
-    }
-  }
+  return false;
 }
 
 async function readFullStateFromDb(db: IDBDatabase): Promise<{
@@ -1456,7 +1400,6 @@ export async function migrateAllStoredImagesToVector(options?: {
   includeAssetPresets?: boolean;
   onProgress?: (info: { done: number; total: number; converted: number }) => void;
 }): Promise<VectorMigrationReport> {
-  const includePresets = Boolean(options?.includeAssetPresets);
   const db = await openLocalDb();
   if (!db) {
     return { scannedRecords: 0, convertedImages: 0, externalizedImages: 0, failedImages: 0 };
@@ -1492,59 +1435,17 @@ export async function migrateAllStoredImagesToVector(options?: {
         return { nextUrl: convertedCache.get(clean)!, changed: true };
       }
 
-      // Resolve idbmed:// pointer temporarily just to inspect/convert its target payload
-      let sourcePayload = clean;
-      if (isLocalMediaRef(clean)) {
-        const stored = await readSingleKey(db, `${MED_PREFIX}${mediaKeyFromRef(clean)}`);
-        const decoded = await decompressStoredMediaValue(stored);
-        if (!decoded) {
-          return { nextUrl: rawUrl, changed: false };
-        }
-        sourcePayload = decoded;
+      // Preserve SVGs as SVGs and raster images as raster images; only externalize heavy inline payloads to med:*
+      if (!isLocalMediaRef(clean) && shouldExternalizeMediaString(clean)) {
+        const id = computeMediaId(clean);
+        const ref = `${LOCAL_MEDIA_URI_PREFIX}${id}`;
+        const compressedVal = await compressMediaValueForIdb(clean);
+        await putKeysOnOpenDb(db, [{ key: `${MED_PREFIX}${id}`, value: compressedVal }]);
+        report.externalizedImages += 1;
+        convertedCache.set(clean, ref);
+        return { nextUrl: ref, changed: true };
       }
-
-      if (isAlreadyTrueVectorSvgUrl(sourcePayload) && !isCoarseStaircaseSvgUrl(sourcePayload)) {
-        // Ensure inline SVG is externalized to idbmed:// so sec:* stays tiny
-        if (!isLocalMediaRef(clean) && shouldExternalizeMediaString(sourcePayload)) {
-          const id = computeMediaId(sourcePayload);
-          const ref = `${LOCAL_MEDIA_URI_PREFIX}${id}`;
-          const compressedVal = await compressMediaValueForIdb(sourcePayload);
-          await putKeysOnOpenDb(db, [{ key: `${MED_PREFIX}${id}`, value: compressedVal }]);
-          report.externalizedImages += 1;
-          convertedCache.set(clean, ref);
-          return { nextUrl: ref, changed: true };
-        }
-        return { nextUrl: rawUrl, changed: false };
-      }
-
-      const isLegacyStaircase = isCoarseStaircaseSvgUrl(sourcePayload);
-      const isInlineRaster = sourcePayload.startsWith('data:image/');
-      const isLocalPresetAsset =
-        includePresets &&
-        (sourcePayload.startsWith('/src/assets/') || /\.(jpg|jpeg|png|webp)(\?.*)?$/i.test(sourcePayload));
-
-      if (!isInlineRaster && !isLocalPresetAsset && !isLegacyStaircase) {
-        return { nextUrl: rawUrl, changed: false };
-      }
-
-      try {
-        const svgDataUrl = await convertImageUrlToSvgDataUrl(sourcePayload, {
-          maxSvgChars: 1_500_000,
-          initialMaxDim: 1440,
-        });
-        const newId = computeMediaId(svgDataUrl);
-        const newRef = `${LOCAL_MEDIA_URI_PREFIX}${newId}`;
-        const compressedVal = await compressMediaValueForIdb(svgDataUrl);
-        await putKeysOnOpenDb(db, [{ key: `${MED_PREFIX}${newId}`, value: compressedVal }]);
-        report.convertedImages += 1;
-        convertedCache.set(clean, newRef);
-        // Yield briefly to avoid blocking iPadOS UI thread & allow canvas GC
-        await new Promise((r) => setTimeout(r, 12));
-        return { nextUrl: newRef, changed: true };
-      } catch {
-        report.failedImages += 1;
-        return { nextUrl: rawUrl, changed: false };
-      }
+      return { nextUrl: rawUrl, changed: false };
     };
 
     const transformObjectMediaFields = async (obj: unknown): Promise<{ value: unknown; changed: boolean }> => {
