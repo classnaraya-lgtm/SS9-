@@ -1111,9 +1111,11 @@ export const ManualsView: React.FC<{
                           summary: [
                             active.safetyWarning ? `PERINGATAN KESELAMATAN: ${active.safetyWarning}` : '',
                             wsmTab === 'function'
-                              ? active.functionDescription || ''
+                              ? active.functionDescription?.trim() ||
+                                `Prosedur ${active.docCode} (${active.title}) berada pada Main Group ${active.groupCode} — ${currentGroupDef.title}.`
                               : wsmTab === 'overview'
-                              ? active.overview || ''
+                              ? active.overview?.trim() ||
+                                `Dokumen WSM ini mencakup ${active.steps.length} langkah kerja standar dan ${active.torques.length} spesifikasi pengencangan torsi untuk komponen pada grup ${active.groupCode} (${currentGroupDef.title}).`
                               : '',
                           ]
                             .filter(Boolean)
@@ -1130,7 +1132,7 @@ export const ManualsView: React.FC<{
                               ? resolvedOverviewPrintDiagrams
                               : resolvedPrintDiagrams,
                         };
-                        triggerPortalPrint(() => setPrintPreviewDoc(doc));
+                        triggerPortalPrint(doc, () => setPrintPreviewDoc(doc));
                       }}
                       title="Cetak Prosedur"
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-[#0284C7]/40 rounded text-xs font-semibold text-[#041E42] hover:bg-slate-50 cursor-pointer"
@@ -4291,7 +4293,7 @@ export const PickListView: React.FC<{
                       note: i.note,
                     })),
                   };
-                  triggerPortalPrint(() => setPrintPreviewDoc(doc));
+                  triggerPortalPrint(doc, () => setPrintPreviewDoc(doc));
                 }}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#041E42] hover:bg-[#0A2D5E] disabled:opacity-50 text-white rounded-md text-xs font-semibold cursor-pointer"
               >

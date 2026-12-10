@@ -33,6 +33,7 @@ import {
 } from './components/ModuleViews';
 import { EditorControlCenter } from './components/EditorControlCenter';
 import { OfflineIndicator } from './components/PWAControls';
+import { PortalPrintSheetMount } from './components/PrintPreviewModal';
 import {
   BUILTIN_DIAGRAM_PRESETS,
   createInitialPortalMeta,
@@ -1785,7 +1786,8 @@ function MainPortal() {
     canContribute;
 
   return (
-    <div className="h-[100dvh] overflow-hidden bg-[#F4F6F9] flex flex-col print-expand">
+    <>
+    <div id="portal-screen-shell" className="h-[100dvh] overflow-hidden bg-[#F4F6F9] flex flex-col print-expand">
       <TopHeader
         portalTitle={effectiveMeta.portalTitle}
         userEmail={userEmail}
@@ -2401,6 +2403,8 @@ function MainPortal() {
       </main>
       <OfflineIndicator />
     </div>
+    <PortalPrintSheetMount />
+    </>
   );
 }
 

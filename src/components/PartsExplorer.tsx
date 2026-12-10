@@ -440,7 +440,7 @@ export const PartsExplorer: React.FC<PartsExplorerProps> = ({
           .join(' · '),
       })),
     };
-    triggerPortalPrint(() => setPrintPreviewDoc(doc));
+    triggerPortalPrint(doc, () => setPrintPreviewDoc(doc));
   };
 
   // Search results across ALL groups when globalQuery is non-empty
@@ -1613,7 +1613,7 @@ export const PartsExplorer: React.FC<PartsExplorerProps> = ({
                       <th className="py-1.5 px-2.5">Designation</th>
                       <th className="py-1.5 px-2.5 text-right w-10">A</th>
                       <th className="py-1.5 px-2.5">Additional infor. / Repl.</th>
-                      {(canUsePickList || canEdit) && <th className="py-1.5 px-2.5 text-right">Aksi</th>}
+                      {(canUsePickList || canEdit) && <th className="py-1.5 px-2.5 text-right no-print">Aksi</th>}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -1717,7 +1717,7 @@ export const PartsExplorer: React.FC<PartsExplorerProps> = ({
                             </td>
                             {(canUsePickList || canEdit) && (
                               <td
-                                className="py-1.5 px-2.5 text-right whitespace-nowrap"
+                                className="py-1.5 px-2.5 text-right whitespace-nowrap no-print"
                                 onClick={(e) => e.stopPropagation()}
                               >
                                 <div className="inline-flex items-center gap-1">

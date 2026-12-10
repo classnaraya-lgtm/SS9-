@@ -213,7 +213,7 @@ export const ScaniaMultiShell: React.FC<ScaniaMultiShellProps> = ({
   return (
     <div className="flex flex-col lg:flex-row flex-1 min-w-0 min-h-0 h-full bg-white overflow-hidden print-expand">
       {/* Mobile Compact Group Strip + Collapsible Tree */}
-      <div className="lg:hidden border-b border-slate-200">
+      <div className="lg:hidden border-b border-slate-200 no-print">
         <div className="px-3 py-2 bg-[#041E42] text-white flex items-center justify-between gap-2">
           <button
             type="button"

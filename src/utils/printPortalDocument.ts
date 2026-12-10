@@ -1,3 +1,6 @@
+import { flushSync } from 'react-dom';
+import { resolveLocalMediaUrl } from '../services/localPortalStore';
+
 export type PrintableDocumentSpec =
   | {
       kind: 'parts';
@@ -51,6 +54,7 @@ function sanitizeImageSrc(src: string): string {
   const trimmed = (src || '').trim();
   if (
     trimmed.startsWith('data:image/') ||
+    trimmed.startsWith('blob:') ||
     trimmed.startsWith('https://') ||
     trimmed.startsWith('http://') ||
     trimmed.startsWith('/')
@@ -60,7 +64,21 @@ function sanitizeImageSrc(src: string): string {
   return '';
 }
 
-export function buildStandalonePrintHtml(doc: PrintableDocumentSpec): string {
+function makeDocSlug(title: string): string {
+  return (
+    title
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 48) || 'cetak-portal-ss9'
+  );
+}
+
+export function buildStandalonePrintHtml(
+  doc: PrintableDocumentSpec,
+  options?: { includePrintBar?: boolean }
+): string {
+  const includePrintBar = options?.includePrintBar ?? true;
   const printedAt = new Date().toLocaleString('id-ID');
   let bodyContent = '';
 
@@ -133,7 +151,7 @@ export function buildStandalonePrintHtml(doc: PrintableDocumentSpec): string {
         </div>
         <div class="stamp">Dicetak: ${escapeHtml(printedAt)}</div>
       </header>
-      ${doc.summary ? `<p class="summary">${escapeHtml(doc.summary)}</p>` : ''}
+      ${doc.summary ? `<p class="summary">${escapeHtml(doc.summary).replace(/\n/g, '<br/>')}</p>` : ''}
       ${diagramsHtml ? `<h2>Gambar &amp; Diagram Prosedur</h2>${diagramsHtml}` : ''}
       ${
         doc.specs.length > 0
@@ -190,16 +208,17 @@ export function buildStandalonePrintHtml(doc: PrintableDocumentSpec): string {
   <title>${escapeHtml(doc.title)} — Portal SS9</title>
   <style>
     * { box-sizing: border-box; }
-    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0f172a; margin: 20px; font-size: 12px; line-height: 1.5; }
+    @page { size: A4; margin: 12mm; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0f172a; margin: 20px; font-size: 12px; line-height: 1.5; background: #fff; }
     .print-bar { display: flex; gap: 8px; margin-bottom: 16px; padding-bottom: 12px; border-bottom: 1px solid #e2e8f0; }
     .print-btn { background: #041e42; color: #fff; border: 0; border-radius: 6px; padding: 8px 14px; font-size: 12px; font-weight: 600; cursor: pointer; }
     .doc-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; border-bottom: 2px solid #041e42; padding-bottom: 10px; margin-bottom: 14px; }
     .brand { font-size: 10px; font-weight: 700; letter-spacing: 0.06em; color: #d6001c; }
-    h1 { margin: 4px 0 2px; font-size: 18px; color: #041e42; }
+    h1 { margin: 4px 0 2px; font-size: 17px; color: #041e42; }
     h2 { margin: 16px 0 8px; font-size: 13px; color: #041e42; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px; }
     .sub, .stamp { font-size: 11px; color: #475569; }
-    .diagram-box { margin: 0 0 14px; padding: 10px; border: 1px solid #cbd5e1; border-radius: 6px; text-align: center; }
-    .diagram-box img { max-width: 100%; max-height: 440px; height: auto; }
+    .diagram-box { margin: 0 0 14px; padding: 10px; border: 1px solid #cbd5e1; border-radius: 6px; text-align: center; break-inside: avoid; page-break-inside: avoid; }
+    .diagram-box img { max-width: 100%; max-height: 400px; height: auto; }
     figcaption { margin-top: 6px; font-size: 11px; color: #475569; }
     table { width: 100%; border-collapse: collapse; margin-top: 8px; }
     th, td { border: 1px solid #cbd5e1; padding: 6px 8px; vertical-align: top; text-align: left; }
@@ -213,72 +232,277 @@ export function buildStandalonePrintHtml(doc: PrintableDocumentSpec): string {
     .summary { background: #f8fafc; border-left: 3px solid #041e42; padding: 8px 12px; margin: 10px 0; }
     .steps { padding-left: 20px; }
     .steps li { margin-bottom: 6px; }
-    @media print { .print-bar { display: none !important; } body { margin: 8mm; } }
+    @media print { .print-bar { display: none !important; } body { margin: 0; } }
   </style>
 </head>
 <body>
-  <div class="print-bar">
+  ${
+    includePrintBar
+      ? `<div class="print-bar">
     <button class="print-btn" onclick="window.print()">Cetak / Simpan PDF</button>
-  </div>
+  </div>`
+      : ''
+  }
   ${bodyContent}
 </body>
 </html>`;
 }
 
 export function buildPrintableHtmlFile(doc: PrintableDocumentSpec): File {
-  const html = buildStandalonePrintHtml(doc);
-  const slug = doc.title
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-|-$/g, '')
-    .slice(0, 48) || 'cetak-portal-ss9';
-  const fileName = `${slug}.html`;
+  const html = buildStandalonePrintHtml(doc, { includePrintBar: true });
+  const fileName = `${makeDocSlug(doc.title)}.html`;
   return new File([html], fileName, { type: 'text/html;charset=utf-8' });
 }
 
-/**
- * Triggers native browser window.print() and detects if a sandboxed iframe
- * (like embedded previews) or restricted WebView silently blocked the print dialog.
- * When blocked, invokes onBlockedFallback so the UI can show the AirPrint / Save Print Sheet modal.
- */
-export function triggerPortalPrint(onBlockedFallback: () => void): void {
-  if (typeof window === 'undefined' || typeof window.print !== 'function') {
-    onBlockedFallback();
-    return;
+async function normalizeImageForPdf(rawUrl: string): Promise<string> {
+  const resolved = (await resolveLocalMediaUrl(rawUrl)).trim();
+  if (!resolved) return '';
+  const lower = resolved.toLowerCase();
+  if (lower.startsWith('data:image/png;base64,') || lower.startsWith('data:image/jpeg;base64,')) {
+    return resolved;
   }
 
-  let beforePrintFired = false;
-  const onBeforePrint = () => {
-    beforePrintFired = true;
-  };
-  window.addEventListener('beforeprint', onBeforePrint, { once: true });
+  return await new Promise<string>((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    const done = (out: string) => resolve(out);
 
-  const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    img.onload = () => {
+      try {
+        const natW = Math.max(1, img.naturalWidth || img.width || 1200);
+        const natH = Math.max(1, img.naturalHeight || img.height || 900);
+        const maxSide = 1800;
+        const scale = Math.min(2, maxSide / Math.max(natW, natH));
+        const targetW = Math.max(1, Math.round(natW * scale));
+        const targetH = Math.max(1, Math.round(natH * scale));
+
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          done('');
+          return;
+        }
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, targetW, targetH);
+        ctx.drawImage(img, 0, 0, targetW, targetH);
+        done(canvas.toDataURL('image/png'));
+      } catch {
+        done('');
+      }
+    };
+
+    img.onerror = () => done('');
+    img.src = resolved;
+  });
+}
+
+async function prepareSpecForPdf(doc: PrintableDocumentSpec): Promise<PrintableDocumentSpec> {
+  if (doc.kind === 'parts') {
+    const diagramUrl = doc.diagramUrl ? await normalizeImageForPdf(doc.diagramUrl) : '';
+    return { ...doc, diagramUrl };
+  }
+  if (doc.kind === 'manual') {
+    const diagrams = doc.diagrams
+      ? await Promise.all(
+          doc.diagrams.map(async (d) => ({
+            url: await normalizeImageForPdf(d.url),
+            caption: d.caption,
+          }))
+        )
+      : undefined;
+    return {
+      ...doc,
+      diagrams: diagrams?.filter((d) => Boolean(d.url)),
+    };
+  }
+  return doc;
+}
+
+export async function buildPrintablePdfFile(doc: PrintableDocumentSpec): Promise<File> {
+  const preparedDoc = await prepareSpecForPdf(doc);
+  const html = buildStandalonePrintHtml(preparedDoc, { includePrintBar: false });
+  const mupdf = await import('mupdf');
+  const htmlBytes = new TextEncoder().encode(html);
+  const htmlDoc = mupdf.Document.openDocument(htmlBytes, 'text/html');
+  const outBuf = new mupdf.Buffer();
+  const writer = new mupdf.DocumentWriter(outBuf, 'pdf', '');
+
+  try {
+    htmlDoc.layout(595, 842, 11);
+    const pageCount = htmlDoc.countPages();
+    for (let i = 0; i < pageCount; i++) {
+      const page = htmlDoc.loadPage(i);
+      const dev = writer.beginPage(page.getBounds());
+      try {
+        page.run(dev, mupdf.Matrix.identity);
+      } finally {
+        writer.endPage();
+        dev.destroy();
+        page.destroy();
+      }
+    }
+    writer.close();
+  } finally {
+    htmlDoc.destroy();
+  }
+
+  const pdfBytes = new Uint8Array(outBuf.asUint8Array());
+  outBuf.destroy();
+
+  return new File([pdfBytes], `${makeDocSlug(doc.title)}.pdf`, {
+    type: 'application/pdf',
+  });
+}
+
+type PrintSheetListener = (doc: PrintableDocumentSpec | null) => void;
+let printSheetListener: PrintSheetListener | null = null;
+let fallbackCleanupTimer: number | null = null;
+
+export function subscribePortalPrintSheet(listener: PrintSheetListener): () => void {
+  printSheetListener = listener;
+  return () => {
+    if (printSheetListener === listener) {
+      printSheetListener = null;
+    }
+  };
+}
+
+export function clearPortalPrintSheet(): void {
+  if (fallbackCleanupTimer !== null && typeof window !== 'undefined') {
+    window.clearTimeout(fallbackCleanupTimer);
+    fallbackCleanupTimer = null;
+  }
+  if (typeof document !== 'undefined') {
+    delete document.body.dataset.portalPrinting;
+  }
+  if (printSheetListener) {
+    printSheetListener(null);
+  }
+}
+
+export function activatePortalPrintSheet(doc: PrintableDocumentSpec): void {
+  if (fallbackCleanupTimer !== null && typeof window !== 'undefined') {
+    window.clearTimeout(fallbackCleanupTimer);
+    fallbackCleanupTimer = null;
+  }
+  if (typeof document !== 'undefined') {
+    document.body.dataset.portalPrinting = '1';
+  }
+  if (printSheetListener) {
+    flushSync(() => {
+      printSheetListener?.(doc);
+    });
+  }
+}
+
+function detectEnvironmentPrintFlags() {
   let inIframe = false;
   try {
     inIframe = window.self !== window.top;
   } catch {
     inIframe = true;
   }
+  const isStandalonePwa =
+    Boolean((window.navigator as { standalone?: boolean }).standalone) ||
+    Boolean(window.matchMedia?.('(display-mode: standalone)').matches);
+  return { inIframe, isStandalonePwa };
+}
+
+function executeNativePrintAttempt(
+  doc: PrintableDocumentSpec,
+  onBlocked: () => void,
+  onPrinted?: () => void
+): void {
+  if (typeof window === 'undefined' || typeof window.print !== 'function') {
+    clearPortalPrintSheet();
+    onBlocked();
+    return;
+  }
+
+  activatePortalPrintSheet(doc);
+
+  let beforePrintFired = false;
+  const onBeforePrint = () => {
+    beforePrintFired = true;
+  };
+  const onAfterPrint = () => {
+    clearPortalPrintSheet();
+    window.removeEventListener('afterprint', onAfterPrint);
+  };
+
+  window.addEventListener('beforeprint', onBeforePrint, { once: true });
+  window.addEventListener('afterprint', onAfterPrint, { once: true });
+
+  const mql = typeof window.matchMedia === 'function' ? window.matchMedia('print') : null;
+  let printMediaActive = Boolean(mql?.matches);
+  const onMqlChange = (ev: MediaQueryListEvent) => {
+    if (ev.matches) printMediaActive = true;
+  };
+  mql?.addEventListener?.('change', onMqlChange);
+
+  const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const { inIframe, isStandalonePwa } = detectEnvironmentPrintFlags();
 
   try {
     window.print();
   } catch {
     window.removeEventListener('beforeprint', onBeforePrint);
-    onBlockedFallback();
+    window.removeEventListener('afterprint', onAfterPrint);
+    mql?.removeEventListener?.('change', onMqlChange);
+    clearPortalPrintSheet();
+    onBlocked();
     return;
   }
 
   const elapsedMs =
     (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt;
 
-  // On desktop browsers, window.print() blocks until dialog closes (elapsedMs > 80).
-  // On iOS Safari / Chrome top-level, beforeprint fires and the native AirPrint sheet opens.
-  // Inside a sandboxed iframe, window.print() returns in < 20ms and beforeprint never fires.
+  // On desktop browsers, window.print() blocks until dialog closes (elapsedMs > 80) and fires beforeprint.
+  // On iOS Safari top-level, beforeprint / matchMedia('print') / blur occurs as AirPrint opens.
+  // Inside sandboxed iframes or restricted WebViews, window.print() returns in < 60ms without firing events or losing focus.
   window.setTimeout(() => {
     window.removeEventListener('beforeprint', onBeforePrint);
-    if (!beforePrintFired && elapsedMs < 60 && inIframe) {
-      onBlockedFallback();
+    mql?.removeEventListener?.('change', onMqlChange);
+
+    const hasFocus = typeof document !== 'undefined' ? document.hasFocus() : true;
+    const printTriggered =
+      beforePrintFired || printMediaActive || elapsedMs >= 80 || !hasFocus;
+
+    if (!printTriggered && (inIframe || isStandalonePwa || (elapsedMs < 40 && hasFocus))) {
+      window.removeEventListener('afterprint', onAfterPrint);
+      clearPortalPrintSheet();
+      onBlocked();
+      return;
     }
-  }, 350);
+
+    onPrinted?.();
+    fallbackCleanupTimer = window.setTimeout(() => {
+      clearPortalPrintSheet();
+      window.removeEventListener('afterprint', onAfterPrint);
+    }, 60_000);
+  }, 420);
+}
+
+/**
+ * Mounts a clean dedicated print sheet into #portal-print-sheet and triggers native browser window.print().
+ * Detects when a sandboxed iframe (like embedded previews) or restricted WebView blocks the print dialog,
+ * and invokes onBlockedFallback so the UI can show the Print / Save PDF modal.
+ */
+export function triggerPortalPrint(
+  doc: PrintableDocumentSpec,
+  onBlockedFallback: () => void
+): void {
+  executeNativePrintAttempt(doc, onBlockedFallback);
+}
+
+export function tryPrintNowFromModal(doc: PrintableDocumentSpec): Promise<'printed' | 'blocked'> {
+  return new Promise((resolve) => {
+    executeNativePrintAttempt(
+      doc,
+      () => resolve('blocked'),
+      () => resolve('printed')
+    );
+  });
 }
