@@ -139,6 +139,8 @@ export interface PartBomItem {
 export interface PartAssembly {
   id: string;
   subgroupCode: string;
+  /** Optional parent sub-group folder title (e.g. "Air conditioning") for tree grouping. */
+  subgroupTitle?: string;
   title: string;
   vehicleIds: string[];
   includeVins?: string[];
@@ -161,12 +163,18 @@ export interface ManualDiagramAttachment {
   id: string;
   imageUrl: string;
   caption?: string;
+  /** 1-based step number this diagram belongs to in Work description. */
+  linkedStep?: number;
 }
 
 export interface ManualEntry {
   id: string;
   docCode: string;
   groupCode: string;
+  /** Optional parent sub-group code (e.g. "18-75") for nested tree navigation. */
+  subgroupCode?: string;
+  /** Optional parent sub-group title (e.g. "Air conditioning") for nested tree navigation. */
+  subgroupTitle?: string;
   title: string;
   vehicleIds: string[];
   includeVins?: string[];

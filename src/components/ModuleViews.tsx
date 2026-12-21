@@ -10,6 +10,7 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Columns2,
   Copy,
   Cpu,
   Download,
@@ -17,11 +18,15 @@ import {
   FileSpreadsheet,
   FileText,
   Image as ImageIcon,
+  Info,
   Layers,
+  Link2,
   Maximize2,
   MessageSquarePlus,
   Plus,
   Printer,
+  RotateCcw,
+  Rows3,
   Search,
   Trash2,
   Upload,
@@ -154,6 +159,63 @@ function isVectorSvgMediaUrl(url: string): boolean {
   return clean.startsWith('data:image/svg+xml') || /\.svg(\?|$)/.test(clean);
 }
 
+interface ParsedManualStep {
+  raw: string;
+  kind: 'heading' | 'warning' | 'caution' | 'note' | 'step';
+  text: string;
+  stepNumber?: number;
+}
+
+function parseManualStepLine(rawLine: string): Omit<ParsedManualStep, 'stepNumber'> {
+  const trimmed = (rawLine || '').trim();
+  const headingMatch = trimmed.match(/^(?:##+\s*|==+\s*)(.+?)(?:\s*==+)?$/);
+  if (headingMatch) {
+    return { raw: trimmed, kind: 'heading', text: headingMatch[1].trim() };
+  }
+  const warningMatch = trimmed.match(/^(?:PERINGATAN|WARNING|DANGER|BAHAYA)\s*[:：\-]\s*(.+)$/i);
+  if (warningMatch) {
+    return { raw: trimmed, kind: 'warning', text: warningMatch[1].trim() };
+  }
+  const cautionMatch = trimmed.match(/^(?:PERHATIAN|CAUTION)\s*[:：\-]\s*(.+)$/i);
+  if (cautionMatch) {
+    return { raw: trimmed, kind: 'caution', text: cautionMatch[1].trim() };
+  }
+  const noteMatch = trimmed.match(/^(?:CATATAN|NOTE|INFO)\s*[:：\-]\s*(.+)$/i);
+  if (noteMatch) {
+    return { raw: trimmed, kind: 'note', text: noteMatch[1].trim() };
+  }
+  return { raw: trimmed, kind: 'step', text: trimmed };
+}
+
+function parseManualStepsWithNumbers(lines: string[]): ParsedManualStep[] {
+  let stepCounter = 0;
+  return lines
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => {
+      const base = parseManualStepLine(line);
+      if (base.kind === 'step') {
+        stepCounter += 1;
+        return { ...base, stepNumber: stepCounter };
+      }
+      return base;
+    });
+}
+
+function extractReferencedDiagramIndices(text: string, totalDiagrams: number): number[] {
+  if (!text || totalDiagrams <= 0) return [];
+  const found = new Set<number>();
+  const rx = /\b(?:gambar|gbr\.?|fig\.?|figure|image|img\.?)\s*(\d{1,3})\b/gi;
+  let match: RegExpExecArray | null;
+  while ((match = rx.exec(text)) !== null) {
+    const num = parseInt(match[1], 10);
+    if (num >= 1 && num <= totalDiagrams) {
+      found.add(num - 1);
+    }
+  }
+  return Array.from(found).sort((a, b) => a - b);
+}
+
 const ManualDiagramThumb: React.FC<{ imageUrl: string; alt: string }> = ({ imageUrl, alt }) => {
   const resolved = useResolvedMediaUrl(imageUrl);
   const isSvg = isVectorSvgMediaUrl(resolved || imageUrl);
@@ -180,8 +242,9 @@ const ManualDiagramCard: React.FC<{
   diagram: ManualDiagramAttachment;
   index: number;
   fallbackTitle: string;
+  compact?: boolean;
   onZoom: (resolvedUrl: string, caption: string) => void;
-}> = ({ diagram, index, fallbackTitle, onZoom }) => {
+}> = ({ diagram, index, fallbackTitle, compact = false, onZoom }) => {
   const resolved = useResolvedMediaUrl(diagram.imageUrl);
   const [failed, setFailed] = useState(false);
 
@@ -194,7 +257,11 @@ const ManualDiagramCard: React.FC<{
 
   return (
     <div className="border border-slate-200 rounded-lg overflow-hidden bg-white shadow-xs">
-      <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2 text-xs">
+      <div
+        className={`bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2 text-xs ${
+          compact ? 'px-2.5 py-1.5' : 'px-3 py-2'
+        }`}
+      >
         <div className="min-w-0 flex items-center gap-2">
           <span className="font-mono font-bold text-[#041E42] bg-white border border-slate-200 px-1.5 py-0.5 rounded text-[11px] shrink-0">
             Gambar {index + 1}
@@ -202,6 +269,12 @@ const ManualDiagramCard: React.FC<{
           <span className="px-1.5 py-0.5 rounded bg-[#041E42]/10 text-[#041E42] font-semibold text-[10px] shrink-0">
             {isSvg ? 'Vektor SVG' : 'Gambar'}
           </span>
+          {diagram.linkedStep && diagram.linkedStep >= 1 && (
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-sky-50 border border-sky-200 text-[#0284C7] font-semibold text-[10px] shrink-0 tabular-nums">
+              <Link2 className="w-2.5 h-2.5" />
+              Langkah {diagram.linkedStep}
+            </span>
+          )}
           {captionText && (
             <span className="text-slate-700 font-medium truncate">{captionText}</span>
           )}
@@ -232,14 +305,18 @@ const ManualDiagramCard: React.FC<{
             }
           }}
           title="Klik untuk memperbesar diagram"
-          className="w-full p-3 bg-white flex items-center justify-center cursor-zoom-in hover:bg-slate-50/40 transition-colors"
+          className={`w-full bg-white flex items-center justify-center cursor-zoom-in hover:bg-slate-50/40 transition-colors ${
+            compact ? 'p-2' : 'p-3'
+          }`}
         >
           <img
             src={resolved || undefined}
             alt={captionText || `${fallbackTitle} — Gambar ${index + 1}`}
             referrerPolicy="no-referrer"
             onError={() => setFailed(true)}
-            className="max-h-[420px] w-auto max-w-full object-contain print-diagram-img"
+            className={`w-auto max-w-full object-contain print-diagram-img ${
+              compact ? 'max-h-[260px]' : 'max-h-[420px]'
+            }`}
           />
         </button>
       )}
@@ -438,6 +515,7 @@ const ManualDiagramListEditor: React.FC<{
   subtitle: string;
   items: ManualDiagramAttachment[];
   uploading: boolean;
+  stepCount?: number;
   onChangeItems: React.Dispatch<React.SetStateAction<ManualDiagramAttachment[]>>;
   onSetUploading: (val: boolean) => void;
   onSetError: (msg: string | null) => void;
@@ -448,6 +526,7 @@ const ManualDiagramListEditor: React.FC<{
   subtitle,
   items,
   uploading,
+  stepCount,
   onChangeItems,
   onSetUploading,
   onSetError,
@@ -639,20 +718,56 @@ const ManualDiagramListEditor: React.FC<{
                     </button>
                   </div>
                 </div>
-                <input
-                  type="text"
-                  value={diag.caption || ''}
-                  onChange={(e) => {
-                    const nextCap = e.target.value;
-                    onChangeItems((prev) =>
-                      prev.map((item) =>
-                        item.id === diag.id ? { ...item, caption: nextCap } : item
-                      )
-                    );
-                  }}
-                  placeholder={captionPlaceholder}
-                  className="w-full border border-slate-200 rounded px-2 py-1 text-[11px]"
-                />
+                <div className="flex flex-col sm:flex-row gap-1.5">
+                  <input
+                    type="text"
+                    value={diag.caption || ''}
+                    onChange={(e) => {
+                      const nextCap = e.target.value;
+                      onChangeItems((prev) =>
+                        prev.map((item) =>
+                          item.id === diag.id ? { ...item, caption: nextCap } : item
+                        )
+                      );
+                    }}
+                    placeholder={captionPlaceholder}
+                    className="flex-1 min-w-0 border border-slate-200 rounded px-2 py-1 text-[11px]"
+                  />
+                  {typeof stepCount === 'number' && stepCount > 0 && (
+                    <label className="inline-flex items-center gap-1 shrink-0 text-[10px] text-slate-600">
+                      <Link2 className="w-3 h-3 text-[#0284C7] shrink-0" />
+                      <select
+                        value={diag.linkedStep && diag.linkedStep >= 1 ? String(diag.linkedStep) : ''}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          const parsed = raw ? parseInt(raw, 10) : undefined;
+                          onChangeItems((prev) =>
+                            prev.map((item) =>
+                              item.id === diag.id
+                                ? {
+                                    ...item,
+                                    linkedStep:
+                                      parsed && Number.isFinite(parsed) && parsed >= 1
+                                        ? parsed
+                                        : undefined,
+                                  }
+                                : item
+                            )
+                          );
+                        }}
+                        aria-label={`Tautkan Gambar ${idx + 1} ke langkah kerja`}
+                        className="border border-slate-200 bg-slate-50 rounded px-1.5 py-1 text-[11px] font-medium text-slate-700 cursor-pointer"
+                      >
+                        <option value="">Bagian atas (umum)</option>
+                        {Array.from({ length: Math.max(stepCount, diag.linkedStep || 0) }, (_, sIdx) => (
+                          <option key={sIdx + 1} value={String(sIdx + 1)}>
+                            Langkah {sIdx + 1}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                </div>
               </div>
             </div>
           ))}
@@ -707,6 +822,8 @@ export const ManualsView: React.FC<{
 
   const [docCode, setDocCode] = useState('');
   const [groupCode, setGroupCode] = useState('01');
+  const [subgroupCodeInput, setSubgroupCodeInput] = useState('');
+  const [subgroupTitleInput, setSubgroupTitleInput] = useState('');
   const [title, setTitle] = useState('');
   const [specialTools, setSpecialTools] = useState('');
   const [safetyWarning, setSafetyWarning] = useState('');
@@ -742,6 +859,19 @@ export const ManualsView: React.FC<{
   const [excludeVinsText, setExcludeVinsText] = useState('');
   const [saving, setSaving] = useState(false);
   const [printPreviewDoc, setPrintPreviewDoc] = useState<PrintableDocumentSpec | null>(null);
+  const [wsmLayout, setWsmLayout] = useState<'stacked' | 'split'>(() => {
+    try {
+      return typeof window !== 'undefined' &&
+        window.localStorage.getItem('portal_ss9_wsm_layout') === 'split'
+        ? 'split'
+        : 'stacked';
+    } catch {
+      return 'stacked';
+    }
+  });
+  const [splitDiagramIdx, setSplitDiagramIdx] = useState(0);
+  const [completedSteps, setCompletedSteps] = useState<number[]>([]);
+  const stepsTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const vehicleFilteredItems = useMemo(() => {
     return items.filter((m) =>
@@ -775,6 +905,8 @@ export const ManualsView: React.FC<{
       return (
         m.title.toLowerCase().includes(q) ||
         m.docCode.toLowerCase().includes(q) ||
+        (m.subgroupCode || '').toLowerCase().includes(q) ||
+        (m.subgroupTitle || '').toLowerCase().includes(q) ||
         m.steps.some((s) => s.toLowerCase().includes(q)) ||
         m.specialTools.toLowerCase().includes(q) ||
         (m.functionDescription || '').toLowerCase().includes(q) ||
@@ -797,6 +929,8 @@ export const ManualsView: React.FC<{
       (m) =>
         m.title.toLowerCase().includes(q) ||
         m.docCode.toLowerCase().includes(q) ||
+        (m.subgroupCode || '').toLowerCase().includes(q) ||
+        (m.subgroupTitle || '').toLowerCase().includes(q) ||
         m.steps.some((s) => s.toLowerCase().includes(q)) ||
         (m.functionDescription || '').toLowerCase().includes(q) ||
         (m.overview || '').toLowerCase().includes(q) ||
@@ -809,6 +943,19 @@ export const ManualsView: React.FC<{
         )
     );
   }, [vehicleFilteredItems, globalQuery]);
+
+  const existingSubgroupFolders = useMemo(() => {
+    const byKey = new Map<string, { code: string; title: string }>();
+    items.forEach((m) => {
+      if ((m.groupCode || '00') !== groupCode) return;
+      const code = (m.subgroupCode || '').trim();
+      const t = (m.subgroupTitle || '').trim();
+      if (!code && !t) return;
+      const key = `${code.toUpperCase()}|${t.toUpperCase()}`;
+      if (!byKey.has(key)) byKey.set(key, { code, title: t });
+    });
+    return Array.from(byKey.values());
+  }, [items, groupCode]);
 
   const currentGroupDef =
     activeMainGroups.find((g) => g.code === selectedGroupCode) ||
@@ -825,6 +972,130 @@ export const ManualsView: React.FC<{
     () => getManualExtraDiagramsList(active?.overviewDiagrams),
     [active]
   );
+
+  const parsedActiveSteps = useMemo(
+    () => parseManualStepsWithNumbers(active?.steps || []),
+    [active?.steps]
+  );
+
+  const actionStepCount = useMemo(
+    () => parsedActiveSteps.filter((s) => s.kind === 'step').length,
+    [parsedActiveSteps]
+  );
+
+  const editorActionStepCount = useMemo(() => {
+    return parseManualStepsWithNumbers(stepsText.split('\n')).filter((s) => s.kind === 'step')
+      .length;
+  }, [stepsText]);
+
+  const { unlinkedActiveDiagrams, diagramsByStep } = useMemo(() => {
+    const unlinked: Array<{ diag: ManualDiagramAttachment; index: number }> = [];
+    const byStep = new Map<number, Array<{ diag: ManualDiagramAttachment; index: number }>>();
+    activeDiagrams.forEach((diag, index) => {
+      const targetStep = diag.linkedStep;
+      if (targetStep && targetStep >= 1 && targetStep <= actionStepCount) {
+        const list = byStep.get(targetStep) || [];
+        list.push({ diag, index });
+        byStep.set(targetStep, list);
+      } else {
+        unlinked.push({ diag, index });
+      }
+    });
+    return { unlinkedActiveDiagrams: unlinked, diagramsByStep: byStep };
+  }, [activeDiagrams, actionStepCount]);
+
+  useEffect(() => {
+    setSplitDiagramIdx(0);
+    if (!active?.id) {
+      setCompletedSteps([]);
+      return;
+    }
+    try {
+      const raw = window.localStorage.getItem(`portal_ss9_wsm_done_${active.id}`);
+      if (!raw) {
+        setCompletedSteps([]);
+        return;
+      }
+      const parsed = JSON.parse(raw);
+      setCompletedSteps(
+        Array.isArray(parsed) ? parsed.filter((n): n is number => typeof n === 'number') : []
+      );
+    } catch {
+      setCompletedSteps([]);
+    }
+  }, [active?.id]);
+
+  const toggleCompletedStep = (stepNumber: number) => {
+    if (!active?.id) return;
+    setCompletedSteps((prev) => {
+      const next = prev.includes(stepNumber)
+        ? prev.filter((n) => n !== stepNumber)
+        : [...prev, stepNumber].sort((a, b) => a - b);
+      try {
+        window.localStorage.setItem(`portal_ss9_wsm_done_${active.id}`, JSON.stringify(next));
+      } catch {
+        // ignore storage restrictions
+      }
+      return next;
+    });
+  };
+
+  const resetCompletedSteps = () => {
+    setCompletedSteps([]);
+    if (!active?.id) return;
+    try {
+      window.localStorage.removeItem(`portal_ss9_wsm_done_${active.id}`);
+    } catch {
+      // ignore storage restrictions
+    }
+  };
+
+  const setAndPersistWsmLayout = (next: 'stacked' | 'split') => {
+    setWsmLayout(next);
+    try {
+      window.localStorage.setItem('portal_ss9_wsm_layout', next);
+    } catch {
+      // ignore storage restrictions
+    }
+  };
+
+  const openWorkDiagramZoom = (idx: number, fallbackUrl?: string, fallbackCaption?: string) => {
+    if (!active) return;
+    const list = resolvedPrintDiagrams.map((d, i) => ({
+      url: d.url,
+      caption: (d.caption || '').trim() || `${active.title} — Gambar ${i + 1}`,
+    }));
+    if (list.length > idx && list[idx]?.url) {
+      setZoomedDiagram({ list, index: idx });
+    } else if (fallbackUrl) {
+      setZoomedDiagram({
+        list: [{ url: fallbackUrl, caption: fallbackCaption || `${active.title} — Gambar ${idx + 1}` }],
+        index: 0,
+      });
+    }
+  };
+
+  const insertStepTemplate = (prefix: string) => {
+    const el = stepsTextareaRef.current;
+    const needsLeadingNewline = stepsText.length > 0 && !stepsText.endsWith('\n');
+    if (!el) {
+      setStepsText((prev) => `${prev}${needsLeadingNewline ? '\n' : ''}${prefix}`);
+      return;
+    }
+    const start = el.selectionStart ?? stepsText.length;
+    const end = el.selectionEnd ?? stepsText.length;
+    const before = stepsText.slice(0, start);
+    const after = stepsText.slice(end);
+    const pre = before.length > 0 && !before.endsWith('\n') ? '\n' : '';
+    const post = after.length > 0 && !after.startsWith('\n') ? '\n' : '';
+    const nextValue = `${before}${pre}${prefix}${post}${after}`;
+    setStepsText(nextValue);
+    window.requestAnimationFrame(() => {
+      el.focus();
+      const cursor = before.length + pre.length + prefix.length;
+      el.setSelectionRange(cursor, cursor);
+    });
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -880,6 +1151,8 @@ export const ManualsView: React.FC<{
     const nextIdx = (countsByGroup[targetGrp] || 0) + 1;
     setDocCode(entry?.docCode || `WM-${targetGrp}-${String(nextIdx).padStart(3, '0')}`);
     setGroupCode(targetGrp);
+    setSubgroupCodeInput(entry?.subgroupCode || '');
+    setSubgroupTitleInput(entry?.subgroupTitle || '');
     setTitle(entry?.title || '');
     setSpecialTools(entry?.specialTools || '');
     setSafetyWarning(entry?.safetyWarning || '');
@@ -950,6 +1223,9 @@ export const ManualsView: React.FC<{
             id: d.id,
             imageUrl: d.imageUrl.trim(),
             caption: (d.caption || '').trim() || undefined,
+            ...(typeof d.linkedStep === 'number' && Number.isFinite(d.linkedStep) && d.linkedStep >= 1
+              ? { linkedStep: Math.floor(d.linkedStep) }
+              : {}),
           }));
 
       const cleanedDiagrams = sanitizeDiagrams(diagramsList);
@@ -960,6 +1236,8 @@ export const ManualsView: React.FC<{
         id: editing?.id || `man_${Date.now()}`,
         docCode: docCode.trim() || `WM-${groupCode}-001`,
         groupCode,
+        ...(subgroupCodeInput.trim() ? { subgroupCode: subgroupCodeInput.trim() } : {}),
+        ...(subgroupTitleInput.trim() ? { subgroupTitle: subgroupTitleInput.trim() } : {}),
         title: title.trim(),
         vehicleIds,
         includeVins: parseVinListInput(includeVinsText),
@@ -1023,6 +1301,8 @@ export const ManualsView: React.FC<{
           id: m.id,
           code: m.docCode,
           title: m.title,
+          parentCode: m.subgroupCode,
+          parentTitle: m.subgroupTitle,
         }))}
         activeSubgroupId={active?.id || null}
         onSelectSubgroup={(id) => {
@@ -1043,6 +1323,19 @@ export const ManualsView: React.FC<{
             >
               {selectedGroupCode} {currentGroupDef.title}
             </button>
+
+            {active && (active.subgroupCode || active.subgroupTitle) && (
+              <>
+                <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                <button
+                  type="button"
+                  onClick={() => setTreeOpen(true)}
+                  className="text-[#0070D2] hover:underline font-medium cursor-pointer truncate max-w-[200px]"
+                >
+                  {[active.subgroupCode, active.subgroupTitle].filter(Boolean).join(' ')}
+                </button>
+              </>
+            )}
 
             {active && (
               <>
@@ -1175,7 +1468,13 @@ export const ManualsView: React.FC<{
                           ]
                             .filter(Boolean)
                             .join('\n\n'),
-                          steps: active.steps,
+                          steps: parsedActiveSteps.map((s) => {
+                            if (s.kind === 'heading') return `[${s.text}]`;
+                            if (s.kind === 'warning') return `PERINGATAN: ${s.text}`;
+                            if (s.kind === 'caution') return `PERHATIAN: ${s.text}`;
+                            if (s.kind === 'note') return `CATATAN: ${s.text}`;
+                            return s.text;
+                          }),
                           specs: active.torques.map((t) => ({
                             label: t.component,
                             value: [t.spec, t.note].filter(Boolean).join(' — '),
@@ -1351,51 +1650,473 @@ export const ManualsView: React.FC<{
                   )}
 
                   {activeDiagrams.length > 0 && (
-                    <div id="wsm-diagrams" className="space-y-3">
-                      <h4 className="text-sm font-bold text-slate-900">
-                        Gambar &amp; Diagram Prosedur ({activeDiagrams.length})
-                      </h4>
-                      <div
-                        className={`grid gap-4 ${
-                          activeDiagrams.length > 1 ? 'grid-cols-1 lg:grid-cols-2' : 'grid-cols-1'
-                        }`}
-                      >
-                        {activeDiagrams.map((diag, idx) => (
-                          <ManualDiagramCard
-                            key={diag.id || idx}
-                            diagram={diag}
-                            index={idx}
-                            fallbackTitle={active.title}
-                            onZoom={(url, caption) => {
-                              const fallbackList = resolvedPrintDiagrams.map((d, i) => ({
-                                url: d.url,
-                                caption:
-                                  (d.caption || '').trim() || `${active.title} — Gambar ${i + 1}`,
-                              }));
-                              setZoomedDiagram({
-                                list: fallbackList.length > idx ? fallbackList : [{ url, caption }],
-                                index: fallbackList.length > idx ? idx : 0,
-                              });
-                            }}
-                          />
-                        ))}
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1 no-print">
+                      <span className="text-[11px] font-medium text-slate-500">
+                        Tata letak gambar &amp; instruksi:
+                      </span>
+                      <div className="inline-flex items-center p-0.5 rounded-md bg-slate-100 border border-slate-200 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => setAndPersistWsmLayout('stacked')}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded font-semibold cursor-pointer ${
+                            wsmLayout === 'stacked'
+                              ? 'bg-white text-[#041E42] shadow-xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          <Rows3 className="w-3.5 h-3.5" />
+                          <span>Tumpuk (Inline)</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setAndPersistWsmLayout('split')}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded font-semibold cursor-pointer ${
+                            wsmLayout === 'split'
+                              ? 'bg-white text-[#041E42] shadow-xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          <Columns2 className="w-3.5 h-3.5" />
+                          <span>Berdampingan (Sticky)</span>
+                        </button>
                       </div>
                     </div>
                   )}
 
-                  <div id="wsm-steps">
-                    <h4 className="text-sm font-bold text-slate-900 mb-3">Langkah Kerja Standar</h4>
-                    <ol className="space-y-2.5 text-sm text-slate-700">
-                      {active.steps.map((step, idx) => (
-                        <li key={idx} className="flex items-start gap-3">
-                          <span className="font-mono text-xs font-bold bg-[#041E42] text-white w-6 h-6 rounded flex items-center justify-center shrink-0 mt-0.5 tabular-nums">
-                            {idx + 1}
-                          </span>
-                          <span className="leading-relaxed">{step}</span>
-                        </li>
-                      ))}
-                    </ol>
-                  </div>
+                  {wsmLayout === 'split' && activeDiagrams.length > 0 ? (
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+                      {/* Sticky Diagram Viewer */}
+                      <div
+                        id="wsm-diagrams"
+                        className="lg:col-span-5 lg:sticky lg:top-4 space-y-2.5"
+                      >
+                        {(() => {
+                          const safeIdx = Math.max(
+                            0,
+                            Math.min(activeDiagrams.length - 1, splitDiagramIdx)
+                          );
+                          const currentDiag = activeDiagrams[safeIdx];
+                          return (
+                            <>
+                              <ManualDiagramCard
+                                key={currentDiag.id || safeIdx}
+                                diagram={currentDiag}
+                                index={safeIdx}
+                                fallbackTitle={active.title}
+                                onZoom={(url, caption) => openWorkDiagramZoom(safeIdx, url, caption)}
+                              />
+                              {activeDiagrams.length > 1 && (
+                                <div className="flex flex-wrap items-center gap-1.5 no-print">
+                                  {activeDiagrams.map((d, i) => (
+                                    <button
+                                      key={d.id || i}
+                                      type="button"
+                                      onClick={() => setSplitDiagramIdx(i)}
+                                      className={`px-2 py-1 rounded border text-[11px] font-mono font-semibold cursor-pointer transition-colors ${
+                                        i === safeIdx
+                                          ? 'bg-[#041E42] text-white border-[#041E42]'
+                                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                                      }`}
+                                      title={d.caption || `Gambar ${i + 1}`}
+                                    >
+                                      Gbr {i + 1}
+                                      {d.linkedStep ? ` · L${d.linkedStep}` : ''}
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+                            </>
+                          );
+                        })()}
+                      </div>
+
+                      {/* Scrollable Rich Steps Column */}
+                      <div id="wsm-steps" className="lg:col-span-7 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <h4 className="text-sm font-bold text-slate-900">
+                            Langkah Kerja Standar
+                          </h4>
+                          {actionStepCount > 0 && (
+                            <div className="flex items-center gap-2 text-[11px] no-print">
+                              <span className="font-mono font-semibold text-slate-600 tabular-nums">
+                                {completedSteps.filter((n) => n >= 1 && n <= actionStepCount).length} / {actionStepCount} selesai
+                              </span>
+                              {completedSteps.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={resetCompletedSteps}
+                                  className="inline-flex items-center gap-1 text-[#0284C7] hover:underline font-semibold cursor-pointer"
+                                >
+                                  <RotateCcw className="w-3 h-3" />
+                                  <span>Reset</span>
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                        {actionStepCount > 0 && completedSteps.length > 0 && (
+                          <div className="h-1.5 rounded-full bg-slate-200 overflow-hidden no-print">
+                            <div
+                              className="h-full bg-emerald-600 transition-all duration-200"
+                              style={{
+                                width: `${Math.min(
+                                  100,
+                                  Math.round(
+                                    (completedSteps.filter((n) => n >= 1 && n <= actionStepCount)
+                                      .length /
+                                      actionStepCount) *
+                                      100
+                                  )
+                                )}%`,
+                              }}
+                            />
+                          </div>
+                        )}
+                        <ol className="space-y-2.5 text-sm text-slate-700">
+                          {parsedActiveSteps.map((entry, idx) => {
+                            if (entry.kind === 'heading') {
+                              return (
+                                <li
+                                  key={idx}
+                                  className="pt-3 pb-1 border-b border-slate-300 text-xs sm:text-sm font-bold uppercase tracking-wide text-[#041E42]"
+                                >
+                                  {entry.text}
+                                </li>
+                              );
+                            }
+                            if (entry.kind === 'warning') {
+                              return (
+                                <li
+                                  key={idx}
+                                  className="p-3 rounded-lg bg-amber-50 border border-amber-300 flex items-start gap-2.5 text-xs sm:text-sm text-amber-950"
+                                >
+                                  <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                                  <div>
+                                    <span className="font-bold uppercase tracking-wide text-[11px] block mb-0.5">
+                                      Peringatan
+                                    </span>
+                                    {entry.text}
+                                  </div>
+                                </li>
+                              );
+                            }
+                            if (entry.kind === 'caution') {
+                              return (
+                                <li
+                                  key={idx}
+                                  className="p-3 rounded-lg bg-orange-50 border border-orange-200 flex items-start gap-2.5 text-xs sm:text-sm text-orange-950"
+                                >
+                                  <AlertTriangle className="w-4 h-4 text-orange-600 shrink-0 mt-0.5" />
+                                  <div>
+                                    <span className="font-bold uppercase tracking-wide text-[11px] block mb-0.5">
+                                      Perhatian
+                                    </span>
+                                    {entry.text}
+                                  </div>
+                                </li>
+                              );
+                            }
+                            if (entry.kind === 'note') {
+                              return (
+                                <li
+                                  key={idx}
+                                  className="p-3 rounded-lg bg-sky-50 border border-sky-200 flex items-start gap-2.5 text-xs sm:text-sm text-sky-950"
+                                >
+                                  <Info className="w-4 h-4 text-[#0284C7] shrink-0 mt-0.5" />
+                                  <div>
+                                    <span className="font-bold uppercase tracking-wide text-[11px] block mb-0.5">
+                                      Catatan
+                                    </span>
+                                    {entry.text}
+                                  </div>
+                                </li>
+                              );
+                            }
+                            const num = entry.stepNumber || 1;
+                            const isDone = completedSteps.includes(num);
+                            const linked = diagramsByStep.get(num) || [];
+                            const referencedIndices = extractReferencedDiagramIndices(
+                              entry.text,
+                              activeDiagrams.length
+                            );
+                            const chipIndices = Array.from(
+                              new Set([...linked.map((l) => l.index), ...referencedIndices])
+                            ).sort((a, b) => a - b);
+                            return (
+                              <li
+                                key={idx}
+                                onClick={() => {
+                                  if (linked.length > 0) setSplitDiagramIdx(linked[0].index);
+                                }}
+                                className={`flex items-start gap-3 p-2 -mx-2 rounded-lg transition-colors ${
+                                  linked.length > 0 ? 'hover:bg-sky-50/60 cursor-pointer' : ''
+                                } ${isDone ? 'bg-emerald-50/45' : ''}`}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    toggleCompletedStep(num);
+                                  }}
+                                  title={
+                                    isDone
+                                      ? `Langkah ${num} selesai — klik untuk batal`
+                                      : `Tandai langkah ${num} selesai`
+                                  }
+                                  className={`font-mono text-xs font-bold w-6 h-6 rounded flex items-center justify-center shrink-0 mt-0.5 tabular-nums cursor-pointer transition-colors ${
+                                    isDone
+                                      ? 'bg-emerald-600 text-white'
+                                      : 'bg-[#041E42] text-white hover:bg-[#0284C7]'
+                                  }`}
+                                >
+                                  {isDone ? <Check className="w-3.5 h-3.5" /> : num}
+                                </button>
+                                <div className="min-w-0 flex-1 space-y-1.5">
+                                  <span
+                                    className={`leading-relaxed block ${
+                                      isDone ? 'line-through text-slate-400' : 'text-slate-700'
+                                    }`}
+                                  >
+                                    {entry.text}
+                                  </span>
+                                  {chipIndices.length > 0 && (
+                                    <div className="flex flex-wrap gap-1.5 no-print">
+                                      {chipIndices.map((dIdx) => (
+                                        <button
+                                          key={dIdx}
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            setSplitDiagramIdx(dIdx);
+                                          }}
+                                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[11px] font-semibold cursor-pointer ${
+                                            splitDiagramIdx === dIdx
+                                              ? 'bg-[#0284C7] text-white border-[#0284C7]'
+                                              : 'bg-sky-50 text-[#0284C7] border-sky-200 hover:bg-sky-100'
+                                          }`}
+                                        >
+                                          <ImageIcon className="w-3 h-3" />
+                                          <span>Tampilkan Gambar {dIdx + 1}</span>
+                                        </button>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              </li>
+                            );
+                          })}
+                        </ol>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      {unlinkedActiveDiagrams.length > 0 && (
+                        <div id="wsm-diagrams" className="space-y-3">
+                          <h4 className="text-sm font-bold text-slate-900">
+                            Gambar &amp; Diagram Prosedur ({unlinkedActiveDiagrams.length})
+                          </h4>
+                          <div
+                            className={`grid gap-4 ${
+                              unlinkedActiveDiagrams.length > 1
+                                ? 'grid-cols-1 lg:grid-cols-2'
+                                : 'grid-cols-1'
+                            }`}
+                          >
+                            {unlinkedActiveDiagrams.map(({ diag, index }) => (
+                              <ManualDiagramCard
+                                key={diag.id || index}
+                                diagram={diag}
+                                index={index}
+                                fallbackTitle={active.title}
+                                onZoom={(url, caption) => openWorkDiagramZoom(index, url, caption)}
+                              />
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      <div id="wsm-steps" className="space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <h4 className="text-sm font-bold text-slate-900">
+                            Langkah Kerja Standar
+                          </h4>
+                          {actionStepCount > 0 && (
+                            <div className="flex items-center gap-2 text-[11px] no-print">
+                              <span className="font-mono font-semibold text-slate-600 tabular-nums">
+                                {completedSteps.filter((n) => n >= 1 && n <= actionStepCount).length} / {actionStepCount} selesai
+                              </span>
+                              {completedSteps.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={resetCompletedSteps}
+                                  className="inline-flex items-center gap-1 text-[#0284C7] hover:underline font-semibold cursor-pointer"
+                                >
+                                  <RotateCcw className="w-3 h-3" />
+                                  <span>Reset</span>
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                        {actionStepCount > 0 && completedSteps.length > 0 && (
+                          <div className="h-1.5 rounded-full bg-slate-200 overflow-hidden no-print">
+                            <div
+                              className="h-full bg-emerald-600 transition-all duration-200"
+                              style={{
+                                width: `${Math.min(
+                                  100,
+                                  Math.round(
+                                    (completedSteps.filter((n) => n >= 1 && n <= actionStepCount)
+                                      .length /
+                                      actionStepCount) *
+                                      100
+                                  )
+                                )}%`,
+                              }}
+                            />
+                          </div>
+                        )}
+                        <ol className="space-y-2.5 text-sm text-slate-700">
+                          {parsedActiveSteps.map((entry, idx) => {
+                            if (entry.kind === 'heading') {
+                              return (
+                                <li
+                                  key={idx}
+                                  className="pt-3 pb-1 border-b border-slate-300 text-xs sm:text-sm font-bold uppercase tracking-wide text-[#041E42]"
+                                >
+                                  {entry.text}
+                                </li>
+                              );
+                            }
+                            if (entry.kind === 'warning') {
+                              return (
+                                <li
+                                  key={idx}
+                                  className="p-3 rounded-lg bg-amber-50 border border-amber-300 flex items-start gap-2.5 text-xs sm:text-sm text-amber-950"
+                                >
+                                  <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                                  <div>
+                                    <span className="font-bold uppercase tracking-wide text-[11px] block mb-0.5">
+                                      Peringatan
+                                    </span>
+                                    {entry.text}
+                                  </div>
+                                </li>
+                              );
+                            }
+                            if (entry.kind === 'caution') {
+                              return (
+                                <li
+                                  key={idx}
+                                  className="p-3 rounded-lg bg-orange-50 border border-orange-200 flex items-start gap-2.5 text-xs sm:text-sm text-orange-950"
+                                >
+                                  <AlertTriangle className="w-4 h-4 text-orange-600 shrink-0 mt-0.5" />
+                                  <div>
+                                    <span className="font-bold uppercase tracking-wide text-[11px] block mb-0.5">
+                                      Perhatian
+                                    </span>
+                                    {entry.text}
+                                  </div>
+                                </li>
+                              );
+                            }
+                            if (entry.kind === 'note') {
+                              return (
+                                <li
+                                  key={idx}
+                                  className="p-3 rounded-lg bg-sky-50 border border-sky-200 flex items-start gap-2.5 text-xs sm:text-sm text-sky-950"
+                                >
+                                  <Info className="w-4 h-4 text-[#0284C7] shrink-0 mt-0.5" />
+                                  <div>
+                                    <span className="font-bold uppercase tracking-wide text-[11px] block mb-0.5">
+                                      Catatan
+                                    </span>
+                                    {entry.text}
+                                  </div>
+                                </li>
+                              );
+                            }
+                            const num = entry.stepNumber || 1;
+                            const isDone = completedSteps.includes(num);
+                            const linked = diagramsByStep.get(num) || [];
+                            const linkedIdxSet = new Set(linked.map((l) => l.index));
+                            const refOnlyIndices = extractReferencedDiagramIndices(
+                              entry.text,
+                              activeDiagrams.length
+                            ).filter((dIdx) => !linkedIdxSet.has(dIdx));
+                            return (
+                              <li key={idx} className="space-y-2">
+                                <div className="flex items-start gap-3">
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleCompletedStep(num)}
+                                    title={
+                                      isDone
+                                        ? `Langkah ${num} selesai — klik untuk batal`
+                                        : `Tandai langkah ${num} selesai`
+                                    }
+                                    className={`font-mono text-xs font-bold w-6 h-6 rounded flex items-center justify-center shrink-0 mt-0.5 tabular-nums cursor-pointer transition-colors ${
+                                      isDone
+                                        ? 'bg-emerald-600 text-white'
+                                        : 'bg-[#041E42] text-white hover:bg-[#0284C7]'
+                                    }`}
+                                  >
+                                    {isDone ? <Check className="w-3.5 h-3.5" /> : num}
+                                  </button>
+                                  <div className="min-w-0 flex-1 space-y-1.5">
+                                    <span
+                                      className={`leading-relaxed block ${
+                                        isDone ? 'line-through text-slate-400' : 'text-slate-700'
+                                      }`}
+                                    >
+                                      {entry.text}
+                                    </span>
+                                    {refOnlyIndices.length > 0 && (
+                                      <div className="flex flex-wrap gap-1.5 no-print">
+                                        {refOnlyIndices.map((dIdx) => (
+                                          <button
+                                            key={dIdx}
+                                            type="button"
+                                            onClick={() => openWorkDiagramZoom(dIdx)}
+                                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-50 border border-sky-200 text-[#0284C7] hover:bg-sky-100 text-[11px] font-semibold cursor-pointer"
+                                          >
+                                            <ImageIcon className="w-3 h-3" />
+                                            <span>Lihat Gambar {dIdx + 1}</span>
+                                          </button>
+                                        ))}
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+                                {linked.length > 0 && (
+                                  <div
+                                    className={`pl-9 grid gap-3 ${
+                                      linked.length > 1
+                                        ? 'grid-cols-1 md:grid-cols-2'
+                                        : 'grid-cols-1 max-w-2xl'
+                                    }`}
+                                  >
+                                    {linked.map(({ diag, index }) => (
+                                      <ManualDiagramCard
+                                        key={diag.id || index}
+                                        diagram={diag}
+                                        index={index}
+                                        fallbackTitle={active.title}
+                                        compact
+                                        onZoom={(url, caption) =>
+                                          openWorkDiagramZoom(index, url, caption)
+                                        }
+                                      />
+                                    ))}
+                                  </div>
+                                )}
+                              </li>
+                            );
+                          })}
+                        </ol>
+                      </div>
+                    </>
+                  )}
 
                   {active.torques.length > 0 && (
                     <div id="wsm-torques">
@@ -1758,6 +2479,60 @@ export const ManualsView: React.FC<{
                         </select>
                       </div>
                     </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3 rounded-lg bg-slate-50 border border-slate-200">
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">
+                          Kode Sub-Menu (Opsional)
+                        </label>
+                        <input
+                          list="wsm-subgroup-codes"
+                          value={subgroupCodeInput}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setSubgroupCodeInput(val);
+                            const matched = existingSubgroupFolders.find(
+                              (f) => f.code.toLowerCase() === val.trim().toLowerCase() && f.title
+                            );
+                            if (matched && !subgroupTitleInput.trim()) {
+                              setSubgroupTitleInput(matched.title);
+                            }
+                          }}
+                          placeholder={`Contoh: ${groupCode}-75`}
+                          className="w-full border border-slate-300 bg-white rounded-md px-3 py-1.5 font-mono"
+                        />
+                        <datalist id="wsm-subgroup-codes">
+                          {existingSubgroupFolders
+                            .filter((f) => f.code)
+                            .map((f) => (
+                              <option key={`${f.code}-${f.title}`} value={f.code}>
+                                {f.title}
+                              </option>
+                            ))}
+                        </datalist>
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="block font-semibold text-slate-700 mb-1">
+                          Nama Sub-Menu / Folder (Opsional)
+                        </label>
+                        <input
+                          list="wsm-subgroup-titles"
+                          value={subgroupTitleInput}
+                          onChange={(e) => setSubgroupTitleInput(e.target.value)}
+                          placeholder="Contoh: Air conditioning (mengelompokkan beberapa dokumen)"
+                          className="w-full border border-slate-300 bg-white rounded-md px-3 py-1.5"
+                        />
+                        <datalist id="wsm-subgroup-titles">
+                          {existingSubgroupFolders
+                            .filter((f) => f.title)
+                            .map((f) => (
+                              <option key={`t-${f.code}-${f.title}`} value={f.title} />
+                            ))}
+                        </datalist>
+                      </div>
+                      <p className="sm:col-span-3 text-[11px] text-slate-500">
+                        Isi sama pada beberapa dokumen (mis. <span className="font-mono">{groupCode}-75</span> · Air conditioning) agar tampil berkelompok seperti struktur pohon WSM.
+                      </p>
+                    </div>
                     <div>
                       <label className="block font-semibold text-slate-700 mb-1">Judul Prosedur</label>
                       <input
@@ -1803,9 +2578,10 @@ export const ManualsView: React.FC<{
                     {/* Gambar & Diagram Vektor SVG / Foto Shop Manual */}
                     <ManualDiagramListEditor
                       title="Gambar & Diagram Prosedur (Vektor SVG / Foto)"
-                      subtitle="Unggah file SVG/gambar, atau ekstrak langsung ilustrasi vektor dari file PDF Shop Manual."
+                      subtitle="Unggah file SVG/gambar, atau ekstrak dari PDF. Anda juga bisa menautkan tiap gambar langsung ke nomor langkah tertentu."
                       items={diagramsList}
                       uploading={diagramUploading}
+                      stepCount={editorActionStepCount}
                       onChangeItems={setDiagramsList}
                       onSetUploading={setDiagramUploading}
                       onSetError={setDiagramError}
@@ -1813,17 +2589,56 @@ export const ManualsView: React.FC<{
                       captionPlaceholder="Keterangan gambar (mis. Urutan pengencangan baut cylinder head)"
                     />
 
-                    <div>
-                      <label className="block font-semibold text-slate-700 mb-1">
-                        Langkah Kerja (1 baris per langkah)
-                      </label>
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="font-semibold text-slate-700">
+                          Langkah Kerja (1 baris per langkah)
+                        </label>
+                        <div className="flex flex-wrap items-center gap-1 text-[10px]">
+                          <button
+                            type="button"
+                            onClick={() => insertStepTemplate('## ')}
+                            className="px-2 py-0.5 rounded border border-slate-300 bg-white hover:bg-slate-100 font-semibold text-[#041E42] cursor-pointer"
+                          >
+                            + Bagian
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => insertStepTemplate('PERINGATAN: ')}
+                            className="px-2 py-0.5 rounded border border-amber-300 bg-amber-50 hover:bg-amber-100 font-semibold text-amber-900 cursor-pointer"
+                          >
+                            + Peringatan
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => insertStepTemplate('PERHATIAN: ')}
+                            className="px-2 py-0.5 rounded border border-orange-200 bg-orange-50 hover:bg-orange-100 font-semibold text-orange-900 cursor-pointer"
+                          >
+                            + Perhatian
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => insertStepTemplate('CATATAN: ')}
+                            className="px-2 py-0.5 rounded border border-sky-200 bg-sky-50 hover:bg-sky-100 font-semibold text-[#0284C7] cursor-pointer"
+                          >
+                            + Catatan
+                          </button>
+                        </div>
+                      </div>
                       <textarea
-                        rows={7}
+                        ref={stepsTextareaRef}
+                        rows={8}
                         value={stepsText}
                         onChange={(e) => setStepsText(e.target.value)}
-                        placeholder="Tuliskan urutan langkah pembongkaran / pemasangan..."
+                        placeholder={`## Pembongkaran\nPERINGATAN: Lepas kabel negatif aki sebelum mulai.\nLepaskan cover valve (lihat Gambar 1).\n## Pemasangan\nCATATAN: Gunakan gasket baru.`}
                         className="w-full border border-slate-300 rounded-md px-3 py-2 leading-relaxed"
                       />
+                      <p className="text-[11px] text-slate-500">
+                        Tips: Awali baris dengan <strong>##</strong> untuk sub-judul,{' '}
+                        <strong>PERINGATAN:</strong> / <strong>PERHATIAN:</strong> /{' '}
+                        <strong>CATATAN:</strong> untuk kotak khusus (tidak memakan nomor langkah).
+                        Sebut <strong>Gambar 1</strong> dst. untuk tautan klik cepat.
+                      </p>
                     </div>
                   </div>
                 )}
@@ -2627,11 +3442,23 @@ export const WiringView: React.FC<{
         treeOpen={treeOpen}
         onToggleTree={setTreeOpen}
         countsByGroup={countsByGroup}
-        subgroups={filtered.map((w) => ({
-          id: w.id,
-          code: w.diagramCode,
-          title: w.title,
-        }))}
+        subgroups={(() => {
+          const sysCounts = new Map<string, number>();
+          filtered.forEach((w) => {
+            const key = (w.system || '').trim().toUpperCase();
+            if (key) sysCounts.set(key, (sysCounts.get(key) || 0) + 1);
+          });
+          return filtered.map((w) => {
+            const sys = (w.system || '').trim();
+            const shared = sys && (sysCounts.get(sys.toUpperCase()) || 0) >= 2;
+            return {
+              id: w.id,
+              code: w.diagramCode,
+              title: w.title,
+              ...(shared ? { parentTitle: sys } : {}),
+            };
+          });
+        })()}
         activeSubgroupId={active?.id || null}
         onSelectSubgroup={(id) => {
           setSelectedId(id);
