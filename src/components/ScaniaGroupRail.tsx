@@ -1,13 +1,17 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowLeft,
   ArrowRight,
   ArrowUp,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Edit3,
   FolderTree,
   Minus,
+  Pin,
+  PinOff,
   Plus,
   RotateCcw,
   Trash2,
@@ -99,6 +103,82 @@ export const ScaniaMultiShell: React.FC<ScaniaMultiShellProps> = ({
   const [groupError, setGroupError] = useState<string | null>(null);
 
   const canManageGroups = Boolean(canEdit && onSaveMainGroups);
+
+  const [treePinned, setTreePinned] = useState<boolean>(() => {
+    try {
+      return typeof window !== 'undefined' && window.localStorage.getItem('portal_ss9_subgroup_pinned') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const activeSubgroupBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  const effectiveActiveId = useMemo(() => {
+    if (activeSubgroupId && subgroups.some((s) => s.id === activeSubgroupId)) {
+      return activeSubgroupId;
+    }
+    return subgroups[0]?.id || null;
+  }, [subgroups, activeSubgroupId]);
+
+  const activeSubgroupIdx = useMemo(() => {
+    if (!effectiveActiveId) return -1;
+    return subgroups.findIndex((s) => s.id === effectiveActiveId);
+  }, [subgroups, effectiveActiveId]);
+
+  const prevSubgroup = activeSubgroupIdx > 0 ? subgroups[activeSubgroupIdx - 1] : null;
+  const nextSubgroup =
+    activeSubgroupIdx >= 0 && activeSubgroupIdx < subgroups.length - 1
+      ? subgroups[activeSubgroupIdx + 1]
+      : null;
+
+  const togglePinTree = () => {
+    setTreePinned((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('portal_ss9_subgroup_pinned', next ? '1' : '0');
+      } catch {
+        // ignore storage restrictions
+      }
+      if (next && !treeOpen) {
+        onToggleTree(true);
+      }
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    if ((treeOpen || treePinned) && activeSubgroupBtnRef.current) {
+      activeSubgroupBtnRef.current.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+  }, [effectiveActiveId, treeOpen, treePinned]);
+
+  useEffect(() => {
+    if (subgroups.length <= 1 || groupModalOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName || '';
+      if (
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        target?.isContentEditable ||
+        document.querySelector('.fixed.inset-0')
+      ) {
+        return;
+      }
+      if (e.key === 'ArrowLeft' && prevSubgroup) {
+        e.preventDefault();
+        onSelectSubgroup(prevSubgroup.id);
+      } else if (e.key === 'ArrowRight' && nextSubgroup) {
+        e.preventDefault();
+        onSelectSubgroup(nextSubgroup.id);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [subgroups.length, groupModalOpen, prevSubgroup, nextSubgroup, onSelectSubgroup]);
 
   const openGroupManager = (mode: 'add' | 'remove') => {
     setGroupModalMode(mode);
@@ -218,14 +298,41 @@ export const ScaniaMultiShell: React.FC<ScaniaMultiShellProps> = ({
           <button
             type="button"
             onClick={() => onToggleTree(!treeOpen)}
-            className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer"
+            className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer min-w-0"
           >
-            <FolderTree className="w-3.5 h-3.5" />
-            <span>
+            <FolderTree className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">
               Grup {selectedGroupCode}: {currentTitle}
             </span>
           </button>
           <div className="flex items-center gap-1.5 shrink-0">
+            {subgroups.length > 1 && (
+              <div className="inline-flex items-center rounded bg-white/10 border border-white/20 overflow-hidden">
+                <button
+                  type="button"
+                  disabled={!prevSubgroup}
+                  onClick={() => prevSubgroup && onSelectSubgroup(prevSubgroup.id)}
+                  title="Gambar / Sub-Menu Sebelumnya"
+                  aria-label="Sub-Menu Sebelumnya"
+                  className="px-1.5 py-1 hover:bg-white/15 disabled:opacity-35 cursor-pointer"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+                <span className="px-1.5 font-mono text-[10px] font-bold tabular-nums">
+                  {activeSubgroupIdx + 1}/{subgroups.length}
+                </span>
+                <button
+                  type="button"
+                  disabled={!nextSubgroup}
+                  onClick={() => nextSubgroup && onSelectSubgroup(nextSubgroup.id)}
+                  title="Gambar / Sub-Menu Berikutnya"
+                  aria-label="Sub-Menu Berikutnya"
+                  className="px-1.5 py-1 hover:bg-white/15 disabled:opacity-35 cursor-pointer"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
             {canEdit && extraHeaderActions}
             {canEdit && onAddSubgroup && (
               <button
@@ -239,6 +346,26 @@ export const ScaniaMultiShell: React.FC<ScaniaMultiShellProps> = ({
             )}
           </div>
         </div>
+
+        {subgroups.length > 1 && (
+          <div className="px-2 py-1 bg-white border-b border-slate-200 flex items-center gap-1.5">
+            <span className="text-[10px] font-semibold text-slate-500 uppercase tracking-wide shrink-0">
+              Sub:
+            </span>
+            <select
+              aria-label="Pilih cepat sub-menu atau gambar"
+              value={effectiveActiveId || ''}
+              onChange={(e) => onSelectSubgroup(e.target.value)}
+              className="flex-1 min-w-0 border border-slate-300 rounded px-2 py-1 text-xs font-medium text-[#041E42] bg-slate-50"
+            >
+              {subgroups.map((sg, idx) => (
+                <option key={sg.id} value={sg.id}>
+                  {idx + 1}. {sg.code} — {sg.title}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
 
         <div className="flex items-center gap-1 px-2 py-1.5 border-b border-slate-200 bg-slate-50">
           <div className="flex-1 min-w-0 flex overflow-x-auto gap-1">
@@ -438,73 +565,144 @@ export const ScaniaMultiShell: React.FC<ScaniaMultiShellProps> = ({
 
       {/* Right Column: Slim Breadcrumb + Relative Body (with Floating Overlay Subgroup Tree) */}
       <div className="flex-1 min-w-0 min-h-0 flex flex-col h-full overflow-hidden print-expand">
-        {/* Compact Breadcrumb Bar */}
+        {/* Compact Breadcrumb Bar + Quick Subgroup Prev/Next Switcher */}
         <div className="px-3.5 py-1.5 border-b border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2 shrink-0 no-print">
           <div className="min-w-0 flex items-center flex-wrap gap-1.5 text-xs">{breadcrumb}</div>
-          {(canEdit || canManageGroups) && (
-            <div className="flex items-center flex-wrap gap-1.5 shrink-0">
-              {canManageGroups && (
-                <div className="hidden sm:inline-flex items-center rounded border border-slate-200 bg-slate-50 overflow-hidden">
-                  <button
-                    type="button"
-                    onClick={() => openGroupManager('add')}
-                    title="Tambah Sub-Menu Grup (Engine, Transmisi, dll)"
-                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-[#041E42] hover:bg-slate-200/70 cursor-pointer"
-                  >
-                    <Plus className="w-3 h-3" />
-                    <span>Grup</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => openGroupManager('remove')}
-                    disabled={groups.length <= 1}
-                    title="Kurangi / Hapus Sub-Menu Grup"
-                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-red-600 border-l border-slate-200 hover:bg-red-50 disabled:opacity-40 cursor-pointer"
-                  >
-                    <Minus className="w-3 h-3" />
-                    <span>Grup</span>
-                  </button>
-                </div>
-              )}
-              {canEdit && extraHeaderActions}
-              {canEdit && onAddSubgroup && (
+          <div className="flex items-center flex-wrap gap-1.5 shrink-0">
+            {subgroups.length > 1 && (
+              <div className="inline-flex items-center rounded border border-slate-300 bg-slate-50 overflow-hidden">
                 <button
                   type="button"
-                  onClick={onAddSubgroup}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 bg-[#041E42] hover:bg-[#0A2D5E] text-white text-[11px] font-semibold rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  disabled={!prevSubgroup}
+                  onClick={() => prevSubgroup && onSelectSubgroup(prevSubgroup.id)}
+                  title={
+                    prevSubgroup
+                      ? `Sebelumnya: ${prevSubgroup.code} ${prevSubgroup.title} (Alt + ←)`
+                      : 'Sudah di item pertama'
+                  }
+                  aria-label="Sub-Menu Sebelumnya"
+                  className="px-2 py-1 text-[#041E42] hover:bg-slate-200/75 disabled:opacity-35 cursor-pointer"
                 >
-                  <Plus className="w-3 h-3" />
-                  <span>{addButtonLabel}</span>
+                  <ChevronLeft className="w-3.5 h-3.5" />
                 </button>
-              )}
-            </div>
-          )}
+                <select
+                  aria-label="Pilih cepat sub-menu atau gambar"
+                  value={effectiveActiveId || ''}
+                  onChange={(e) => onSelectSubgroup(e.target.value)}
+                  title="Lompat cepat ke gambar / sub-menu lain"
+                  className="bg-white border-x border-slate-300 px-2 py-0.5 text-[11px] font-semibold text-[#041E42] max-w-[160px] sm:max-w-[230px] truncate cursor-pointer focus:outline-none"
+                >
+                  {subgroups.map((sg, idx) => (
+                    <option key={sg.id} value={sg.id}>
+                      ({idx + 1}/{subgroups.length}) {sg.code} — {sg.title}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={!nextSubgroup}
+                  onClick={() => nextSubgroup && onSelectSubgroup(nextSubgroup.id)}
+                  title={
+                    nextSubgroup
+                      ? `Berikutnya: ${nextSubgroup.code} ${nextSubgroup.title} (Alt + →)`
+                      : 'Sudah di item terakhir'
+                  }
+                  aria-label="Sub-Menu Berikutnya"
+                  className="px-2 py-1 text-[#041E42] hover:bg-slate-200/75 disabled:opacity-35 cursor-pointer"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            {(canEdit || canManageGroups) && (
+              <>
+                {canManageGroups && (
+                  <div className="hidden sm:inline-flex items-center rounded border border-slate-200 bg-slate-50 overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => openGroupManager('add')}
+                      title="Tambah Sub-Menu Grup (Engine, Transmisi, dll)"
+                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-[#041E42] hover:bg-slate-200/70 cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>Grup</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openGroupManager('remove')}
+                      disabled={groups.length <= 1}
+                      title="Kurangi / Hapus Sub-Menu Grup"
+                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-red-600 border-l border-slate-200 hover:bg-red-50 disabled:opacity-40 cursor-pointer"
+                    >
+                      <Minus className="w-3 h-3" />
+                      <span>Grup</span>
+                    </button>
+                  </div>
+                )}
+                {canEdit && extraHeaderActions}
+                {canEdit && onAddSubgroup && (
+                  <button
+                    type="button"
+                    onClick={onAddSubgroup}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 bg-[#041E42] hover:bg-[#0A2D5E] text-white text-[11px] font-semibold rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>{addButtonLabel}</span>
+                  </button>
+                )}
+              </>
+            )}
+          </div>
         </div>
 
         {topBanner && (
           <div className="px-3.5 py-2 border-b border-slate-200 bg-slate-50 shrink-0">{topBanner}</div>
         )}
 
-        {/* Content Viewport with Floating Subgroup Tree Drawer */}
-        <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden print-expand">
-          {treeOpen && (
+        {/* Content Viewport with Floating or Pinned Subgroup Tree Drawer */}
+        <div className="relative flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden print-expand">
+          {(treeOpen || treePinned) && (
             <aside
               aria-label={`Sub-menu ${currentTitle}`}
-              className="hidden lg:flex lg:absolute lg:left-0 lg:top-0 lg:bottom-0 lg:z-20 w-[265px] border-r border-slate-200 bg-white shadow-[4px_0_16px_rgba(15,23,42,0.08)] flex-col justify-between no-print"
+              className={`hidden lg:flex w-[260px] border-r border-slate-200 bg-white flex-col justify-between no-print ${
+                treePinned
+                  ? 'lg:static lg:shrink-0'
+                  : 'lg:absolute lg:left-0 lg:top-0 lg:bottom-0 lg:z-20 shadow-[4px_0_16px_rgba(15,23,42,0.08)]'
+              }`}
             >
               <div className="flex-1 flex flex-col min-h-0">
-                <div className="px-3.5 py-2 bg-[#9FAAB8] text-slate-900 flex items-center justify-between gap-2 shrink-0">
+                <div className="px-3 py-2 bg-[#9FAAB8] text-slate-900 flex items-center justify-between gap-1.5 shrink-0">
                   <span className="text-xs font-bold truncate">{currentTitle}</span>
-                  {canEdit && onAddSubgroup && (
+                  <div className="flex items-center gap-1 shrink-0">
                     <button
                       type="button"
-                      onClick={onAddSubgroup}
-                      title={addButtonLabel}
-                      className="p-0.5 rounded bg-white/80 hover:bg-white text-[#041E42] cursor-pointer shrink-0"
+                      onClick={togglePinTree}
+                      title={
+                        treePinned
+                          ? 'Lepas sematan (panel otomatis tertutup setelah memilih)'
+                          : 'Sematkan panel agar tetap terbuka saat berpindah gambar'
+                      }
+                      aria-label={treePinned ? 'Lepas sematan panel' : 'Sematkan panel sub-menu'}
+                      className={`p-1 rounded cursor-pointer transition-colors ${
+                        treePinned
+                          ? 'bg-[#041E42] text-white'
+                          : 'bg-white/80 hover:bg-white text-slate-700'
+                      }`}
                     >
-                      <Plus className="w-3.5 h-3.5" />
+                      {treePinned ? <PinOff className="w-3 h-3" /> : <Pin className="w-3 h-3" />}
                     </button>
-                  )}
+                    {canEdit && onAddSubgroup && (
+                      <button
+                        type="button"
+                        onClick={onAddSubgroup}
+                        title={addButtonLabel}
+                        className="p-1 rounded bg-white/80 hover:bg-white text-[#041E42] cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 <div className="px-3 py-1.5 flex-1 overflow-y-auto">
@@ -515,14 +713,17 @@ export const ScaniaMultiShell: React.FC<ScaniaMultiShellProps> = ({
                   ) : (
                     <div className="relative ml-2 pl-3.5 border-l border-slate-400/75">
                       {subgroups.map((sg) => {
-                        const isActive = sg.id === activeSubgroupId;
+                        const isActive = sg.id === effectiveActiveId;
                         return (
                           <button
                             key={sg.id}
+                            ref={isActive ? activeSubgroupBtnRef : undefined}
                             type="button"
                             onClick={() => {
                               onSelectSubgroup(sg.id);
-                              onToggleTree(false);
+                              if (!treePinned) {
+                                onToggleTree(false);
+                              }
                             }}
                             className={`relative w-full text-left py-2 px-2 border-b border-slate-100 last:border-b-0 flex items-baseline gap-2.5 text-xs transition-colors cursor-pointer ${
                               isActive
@@ -546,17 +747,27 @@ export const ScaniaMultiShell: React.FC<ScaniaMultiShellProps> = ({
 
               <button
                 type="button"
-                onClick={() => onToggleTree(false)}
+                onClick={() => {
+                  if (treePinned) {
+                    setTreePinned(false);
+                    try {
+                      window.localStorage.setItem('portal_ss9_subgroup_pinned', '0');
+                    } catch {
+                      // ignore
+                    }
+                  }
+                  onToggleTree(false);
+                }}
                 className="w-full px-3.5 py-2 border-t border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-900 flex items-center gap-2.5 shrink-0 cursor-pointer"
               >
                 <ArrowLeft className="w-4 h-4" />
-                <span>Hide</span>
+                <span>{treePinned ? 'Tutup & Lepas Pin' : 'Hide'}</span>
               </button>
             </aside>
           )}
 
           {/* Active Workspace Content */}
-          <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-white print-expand">
+          <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden bg-white print-expand">
             {children}
           </div>
         </div>

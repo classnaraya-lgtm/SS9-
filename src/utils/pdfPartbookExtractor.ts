@@ -371,13 +371,15 @@ function normalizePdfTextStr(raw: string): string {
 function cleanPartToken(raw: string): string {
   return normalizePdfTextStr(raw)
     .trim()
-    .replace(/^[([{"'`|]+|[)\]}"'`|,;:]+$/g, '')
+    .replace(/^[([{"'`|.,;:*•·\-–—_/\\!~°]+|[)\]}"'`|.,;:*•·\-–—_/\\!~°]+$/g, '')
     .toUpperCase();
 }
 
 function cleanPosCandidate(raw: string): string | null {
   const trimmed = normalizePdfTextStr(raw).trim();
-  const match = trimmed.match(/^[(\[]?([A-Za-z0-9]{1,8}(?:[-/.][A-Za-z0-9]{1,4})?)[)\].:-]?$/);
+  const match = trimmed.match(
+    /^[(\[|*•·]?([A-Za-z0-9]{1,8}(?:[-/.][A-Za-z0-9]{1,4})?)[)\].:;,|*-]?$/
+  );
   if (!match) return null;
   const candidate = match[1].toUpperCase();
   if (!/\d/.test(candidate)) return null;
@@ -388,6 +390,93 @@ function cleanPosCandidate(raw: string): string | null {
   return candidate;
 }
 
+function isOcrOneLookalikeToken(raw: string): boolean {
+  const t = normalizePdfTextStr(raw).trim();
+  return /^[(\[|*•·]?(?:l|!|\|)[)\].:;,|*-]?$/.test(t);
+}
+
+function isLikelyPdfFooterLine(line: string): boolean {
+  const n = normalizePdfTextStr(line).trim();
+  if (!n) return true;
+
+  // Copyright, legal, manufacturer & location footers
+  if (
+    /[©®]|\bcopyright\b|\ball\s+rights\s+reserved\b|\bhak\s+cipta\b|\bscania\s+cv\s+ab\b|\bs[oö]dert[aä]lje\b/i.test(
+      n
+    )
+  ) {
+    return true;
+  }
+
+  // Printout / export / timestamp / publication footers
+  if (
+    /\b(printed|printout|print\s*date|print\s*time|generated\s+on|exported\s+on|dicetak|cetak\s+tanggal)\b/i.test(
+      n
+    )
+  ) {
+    return true;
+  }
+
+  // URLs, emails, PDF filenames
+  if (/https?:\/\/|\bwww\.[a-z0-9-]+|[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}|\.pdf\b/i.test(n)) {
+    return true;
+  }
+
+  // Explicit pagination footers (e.g. "Page 12 / 145", "Page 1 of 20", "Page 1(2)", "Hal. 3 dari 10")
+  if (
+    /\b(page|hal\.?|halaman|sheet|sida)\s*[:.]?\s*\d{1,4}\s*(?:\/|\bof\b|\bdari\b|\bav\b|\()\s*\d{1,4}\)?/i.test(
+      n
+    ) ||
+    /^(?:page|hal\.?|halaman|sheet)\s*[:.]?\s*\d+\b/i.test(n)
+  ) {
+    return true;
+  }
+
+  // VIN / Chassis range / Serial / Document metadata banners (not part descriptions)
+  if (
+    /\b(chassis\s*(?:no|nu|nr|number|range|id)|chassis\s*[:#=-]?\s*\d{5,}\s*[-–—]\s*\d{5,}|vin\s*(?:no|nr|code)?\s*[:#=-]|serial\s*(?:no|nu|nr|number)\s*[:#=-]|s\s*[/.]?\s*n\s*[:#=-]\s*[A-Z0-9-]{4,}|publication\s*(?:no|id|date)|document\s*(?:no|id)|doc\.?\s*(?:no|id))\b/i.test(
+      n
+    )
+  ) {
+    return true;
+  }
+
+  // Phone / fax contact lines (e.g. "Tel. +46 8 553 810 00  Fax +46 8 553 810 01")
+  if (
+    /\b(?:tel|telephone|phone|fax)\.?\s*[:.]?\s*(?:\+\d{1,3}|\(\d{2,4}\)|\d{2,4}[\s-]\d{3,})/i.test(
+      n
+    )
+  ) {
+    return true;
+  }
+
+  // Multi-signal catalog/print footer (e.g. "Scania Multi 2026-12-10 Doc. REF12345" or "Rev. 05 Edition 2026-03 Catalog 03G12345")
+  const hasDate =
+    /\b(?:19|20)\d{2}[-/.]\d{1,2}(?:[-/.]\d{1,2})?\b|\b\d{1,2}[-/.]\d{1,2}[-/.](?:19|20)?\d{2}\b|\b(?:0?[1-9]|1[0-2])[-/.](?:19|20)\d{2}\b/.test(
+      n
+    );
+  const hasTime = /\b\d{1,2}:\d{2}(?::\d{2})?\b/.test(n);
+  const hasDateOrTime = hasDate || hasTime;
+  if (hasDate && hasTime) {
+    return true;
+  }
+
+  const hasFooterMarker =
+    /\b(page|hal\.?|halaman|scania|multi|catalog|catalogue|edition|rev\.?|doc\.?|ref\.?|vin|chassis|sweden|tel|fax)\b/i.test(
+      n
+    );
+  if (hasDateOrTime && hasFooterMarker) {
+    return true;
+  }
+
+  // Line containing slash page ratio (e.g. "12/145") plus footer marker
+  if (/\b\d{1,4}\s*\/\s*\d{1,4}\b/.test(n) && hasFooterMarker) {
+    return true;
+  }
+
+  return false;
+}
+
 function isLikelyPartNumberToken(rawToken: string): boolean {
   const clean = cleanPartToken(rawToken);
   if (clean.length < 4 || clean.length > 22) return false;
@@ -396,21 +485,41 @@ function isLikelyPartNumberToken(rawToken: string): boolean {
   const digitCount = (clean.match(/\d/g) || []).length;
   const letterCount = (clean.match(/[A-Z]/g) || []).length;
 
-  // Exclude dates like 2024-05-12 or 12.05.2026 or 12/05/26
+  // Exclude dates like 2024-05-12, 12.05.2026, 12/05/26, 03/2025, 2025-03, 2024-2026, or compact 20261210
   if (/^(19|20)\d{2}[-/.]\d{1,2}([-/.]\d{1,2})?$/.test(clean)) return false;
   if (/^\d{1,2}[-/.]\d{1,2}[-/.](19|20)?\d{2}$/.test(clean)) return false;
+  if (/^(?:0?[1-9]|1[0-2])[-/.](?:19|20)\d{2}$/.test(clean)) return false;
+  if (/^(?:19|20)\d{2}[-/](?:19|20)\d{2}$/.test(clean)) return false;
+  if (/^(?:199\d|20[0-3]\d)(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])$/.test(clean)) return false;
+
+  // Exclude pagination ratios like 12/145 or 1/20
+  if (/^\d{1,3}\/\d{1,4}$/.test(clean)) return false;
 
   if (letterCount === 0) {
     // Pure numeric (or digits + separators): require >= 5 digits so years (2024) and Qty/Pos are excluded
     return digitCount >= 5;
   }
 
-  // Exclude technical units & engine/model identifiers
+  // Exclude technical units, metric bolt sizes & dimensions (e.g. M12X150, M10X1.5X30, 120X150X12)
   if (
     /^\d+(?:\.\d+)?(MM|CM|DM|KM|KG|GR|MG|ML|CL|DL|NM|BAR|PSI|RPM|VDC|VAC|KW|HP|HZ|AH|PCS|PC|EA|SET|BH|V|W|A|L|CC|DB|C|F)$/i.test(
       clean
     )
   ) {
+    return false;
+  }
+  if (/^M\d{1,2}(?:[.,]\d+)?X\d{1,4}(?:X\d{1,4})?$/i.test(clean)) {
+    return false;
+  }
+  if (/^\d{1,3}(?:[.,]\d+)?X\d{1,3}(?:[.,]\d+)?(?:X\d{1,3})?$/i.test(clean)) {
+    return false;
+  }
+
+  // Exclude 17-character VINs and engine/model/document identifiers
+  if (clean.length === 17 && /^[A-HJ-NPR-Z0-9]{17}$/.test(clean) && letterCount >= 4 && digitCount >= 4) {
+    return false;
+  }
+  if (/^(?:DOC|REF|CAT|REV|ED|VER|PDF|ISBN|ISSN|TEL|FAX)[-_/]?\d{2,8}$/i.test(clean)) {
     return false;
   }
   if (
@@ -430,13 +539,20 @@ function isLikelyPartNumberToken(rawToken: string): boolean {
 
 const SPACED_PART_PATTERNS: number[][] = [
   [1, 3, 3, 3], // Bosch 10-digit e.g. 0 445 120 215
+  [4, 3, 3],    // 10-digit e.g. 0501 215 123
   [1, 3, 3],    // Scania 7-digit e.g. 1 849 394
   [3, 4],       // Scania 7-digit e.g. 241 8932
   [4, 3],       // 7-digit e.g. 1849 394
   [3, 3],       // Scania 6-digit e.g. 815 231
+  [3, 3, 3],    // 9-digit e.g. 123 456 789
+  [2, 3, 3],    // 8-digit e.g. 12 345 678
+  [2, 2, 4],    // 8-digit e.g. 12 34 5678
+  [2, 2, 2, 2], // 8-digit e.g. 12 34 56 78
   [2, 2, 2],    // 6-digit e.g. 81 52 31
   [2, 2, 3],    // 7-digit e.g. 18 49 394
   [2, 3, 2],    // 7-digit e.g. 18 493 94
+  [3, 2, 2],    // 7-digit e.g. 184 93 94
+  [1, 2, 4],    // 7-digit e.g. 1 84 9394
   [4, 4],       // 8-digit e.g. 0123 4567
 ];
 
@@ -444,6 +560,7 @@ const NON_PREFIX_WORDS = new Set([
   'NO', 'POS', 'PO', 'QTY', 'HAL', 'PAGE', 'ITEM', 'KIT', 'SET', 'PIN',
   'NUT', 'BOLT', 'FOR', 'AND', 'THE', 'SEE', 'REM', 'CAT', 'FIG', 'GRP',
   'MM', 'CM', 'KG', 'PCS', 'EA', 'UNIT', 'BAR', 'PSI', 'RPM', 'VDC',
+  'DOC', 'REF', 'REV', 'VER', 'VIN', 'PDF', 'TEL', 'FAX',
 ]);
 
 function matchSpacedPartNumberAt(
@@ -475,13 +592,17 @@ function matchSpacedPartNumberAt(
     }
   }
 
+  const rawFirst = (tokens[startIdx] || '').trim();
   const first = cleanedAt(startIdx);
+  const looksLikeOcrOnePrefix =
+    startIdx === 0 && (/^l[.)]?$/.test(rawFirst) || first === 'I') && tokens.length >= 2;
 
   // Merge separated letter prefix + numeric code (e.g. "ORT 012322138" -> "ORT012322138", "A 210111000096" -> "A210111000096")
   if (
     startIdx + 1 < tokens.length &&
     /^[A-Z]{1,4}$/.test(first) &&
-    !NON_PREFIX_WORDS.has(first)
+    !NON_PREFIX_WORDS.has(first) &&
+    !looksLikeOcrOnePrefix
   ) {
     const second = cleanedAt(startIdx + 1);
     if (/^\d{5,14}$/.test(second)) {
@@ -513,12 +634,12 @@ function matchSpacedPartNumberAt(
     }
   }
 
-  // Fallback: 2 consecutive short numeric/alphanumeric chunks forming a 6..12 char part number
+  // Fallback: 2 consecutive short numeric/alphanumeric chunks forming a 5..12 char part number
   if (startIdx + 1 < tokens.length) {
     const second = cleanedAt(startIdx + 1);
     if (
       /^[A-Z]?\d{2,4}$/.test(first) &&
-      /^\d{3,4}[A-Z]?$/.test(second) &&
+      /^\d{3,5}[A-Z]?$/.test(second) &&
       !isLikelyPartNumberToken(second)
     ) {
       const joined = `${first}${second}`;
@@ -531,18 +652,46 @@ function matchSpacedPartNumberAt(
   return null;
 }
 
-function tryExtractPartFromCell(cellText: string): {
+function tryExtractPartFromCell(
+  cellText: string,
+  hasPrecedingPos = false
+): {
   pos?: string;
   partNumber: string;
   remainderDesc?: string;
 } | null {
-  const words = cellText.trim().split(/\s+/).filter(Boolean);
+  const words = cellText
+    .replace(/[\]|¦]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
   if (words.length === 0) return null;
+
+  // Check glued "<1-3 digit Pos><PartNo>" or "<1-3 digit Pos>/<PartNo>" inside single token FIRST
+  if (words.length === 1) {
+    const cleanedSingle = cleanPartToken(words[0]);
+    const gluedPosPart = cleanedSingle.match(/^(\d{1,3})([A-Z]{1,4}\d{5,14})$/);
+    if (gluedPosPart && isLikelyPartNumberToken(gluedPosPart[2])) {
+      return { pos: gluedPosPart[1], partNumber: gluedPosPart[2] };
+    }
+    const slashedPosPart = cleanedSingle.match(/^(\d{1,3})[/:](\d{5,14})$/);
+    if (slashedPosPart && isLikelyPartNumberToken(slashedPosPart[2])) {
+      return { pos: slashedPosPart[1], partNumber: slashedPosPart[2] };
+    }
+  }
 
   // Whole cell is a single or spaced part number (e.g. "1849394", "1 849 394", "ORT 012322138")
   const wholeMatch = matchSpacedPartNumberAt(words, 0);
   if (wholeMatch && wholeMatch.consumed === words.length) {
     return { partNumber: wholeMatch.partNumber };
+  }
+
+  // If a preceding column already supplied Pos, prefer full spaced part match (e.g. "1 849 394 HOUSING...")
+  if (hasPrecedingPos && wholeMatch) {
+    return {
+      partNumber: wholeMatch.partNumber,
+      remainderDesc: words.slice(wholeMatch.consumed).join(' ').trim() || undefined,
+    };
   }
 
   // "<pos> <partNumber...>" inside one column (e.g. "1 1849394", "1 ORT 012322138")
@@ -559,16 +708,8 @@ function tryExtractPartFromCell(cellText: string): {
     }
   }
 
-  // Check glued "<1-3 digit Pos><PartNo>" inside single token (e.g. "1ORT012322138")
-  if (words.length === 1) {
-    const gluedPosPart = cleanPartToken(words[0]).match(/^(\d{1,3})([A-Z]{1,4}\d{5,14})$/);
-    if (gluedPosPart && isLikelyPartNumberToken(gluedPosPart[2])) {
-      return { pos: gluedPosPart[1], partNumber: gluedPosPart[2] };
-    }
-  }
-
-  // Only match whole-cell direct or spaced prefix if remaining words aren't prose sentences hiding a year
-  if (wholeMatch && words.length <= 4) {
+  // Part number at start of cell followed by description words (any word count)
+  if (wholeMatch) {
     return {
       partNumber: wholeMatch.partNumber,
       remainderDesc: words.slice(wholeMatch.consumed).join(' ').trim() || undefined,
@@ -579,25 +720,25 @@ function tryExtractPartFromCell(cellText: string): {
 }
 
 function isBomTableHeaderLine(line: string): boolean {
-  if (/\d[\d\s.\-/]{4,}\d/.test(line)) return false;
-  const normalized = normalizePdfTextStr(line);
+  const normalized = normalizePdfTextStr(line).trim();
+  if (!normalized) return false;
+  if (isLikelyPdfFooterLine(normalized)) return false;
+  // Any line with a 5+ char part number sequence is a BOM data row (or merged header+row), never a pure header
+  if (/\d[\d\s.\-/]{3,}\d/.test(normalized)) return false;
+  if (/^\d{1,3}[.)]?\s+[A-Z0-9]{4,}/i.test(normalized)) return false;
+
   const keywords = [
-    /\b(index|po\.?|pos\.?|item|sr\.?|no\.?)\b/i,
-    /\bpart\s*(no|nu|num|number)?\.?\b/i,
+    /\b(index|seq\.?|po\.?|pos\.?|item|sr\.?|no\.?)\b/i,
+    /\b(part\s*(no|n0|nu|num|number|name|#)?\.?|p\/n|kode)\b/i,
     /\b(designation|description|desc\.?|nama)\b/i,
-    /\b(qty|quantity|jml|jumlah)\b/i,
-    /\b(remark|note|ket\.?|see\s*page|page|hal\.?|repl\.?)\b/i,
+    /\b(qty|q['’]?ty|quantity|jml|jumlah)\b/i,
+    /\b(remark|note|ket\.?|see\s*page|page|hal\.?|repl\.?|additional)\b/i,
   ];
   let hits = 0;
   for (const rx of keywords) {
     if (rx.test(normalized)) hits += 1;
   }
-  return (
-    hits >= 2 ||
-    /^(index|po\.?|pos\.?|item|part\s*(no|nu|num|number)\.?|designation|description|remark|qty|quantity|see\s*page|additional|repl)\b/i.test(
-      normalized
-    )
-  );
+  return hits >= 2;
 }
 
 function extractTrailingQtyAndNote(
@@ -676,6 +817,34 @@ function isLikelyUiChromeLine(line: string): boolean {
   return false;
 }
 
+function isClearBomDataRowLine(line: string): boolean {
+  if (isLikelyPdfFooterLine(line) || isLikelyUiChromeLine(line)) return false;
+  const words = line
+    .replace(/[\t|;]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (words.length < 2) return false;
+  const pos = cleanPosCandidate(words[0]);
+  if (pos || isOcrOneLookalikeToken(words[0])) {
+    for (let i = 1; i < words.length; i += 1) {
+      if (matchSpacedPartNumberAt(words, i)) return true;
+    }
+  }
+  const atZero = matchSpacedPartNumberAt(words, 0);
+  return Boolean(atZero && (atZero.consumed >= 2 || isLikelyPartNumberToken(words[0])));
+}
+
+function stripMergedHeaderPrefix(tokens: string[]): string[] {
+  const headerWords =
+    /^(?:index|seq\.?|po\.?|pos\.?|item|sr\.?|no\.?|part|nu\.?|num\.?|number|designation|description|desc\.?|qty|q['’]?ty|quantity|remark|note|see|page|hal\.?|additional|information)$/i;
+  let start = 0;
+  while (start < tokens.length && headerWords.test(tokens[start].trim())) {
+    start += 1;
+  }
+  return tokens.slice(start);
+}
+
 export function parsePartbookLinesToBom(
   rawText: string,
   defaultGroupCode = '01'
@@ -689,7 +858,7 @@ export function parsePartbookLinesToBom(
   let suggestedTitle = '';
   const bomRows: ExtractedBomDraft[] = [];
 
-  // Detect explicit BOM table header line (e.g. "INDEX  PART NO.  DESCRIPTION  Remark  QTY  SEE PAGE")
+  // Detect explicit BOM table header line BEFORE any BOM item row starts
   let headerIdx = -1;
   let hasSeePageCol = false;
   for (let i = 0; i < Math.min(80, lines.length - 1); i += 1) {
@@ -698,6 +867,13 @@ export function parsePartbookLinesToBom(
       hasSeePageCol =
         /\b(see\s*page|page|hal\.?)\b/i.test(lines[i]) ||
         (/\bremark\b/i.test(lines[i]) && /\bqty\b/i.test(lines[i]));
+      break;
+    }
+    if (isClearBomDataRowLine(lines[i])) {
+      // BOM rows already started without a recognized header line above — do not skip earlier rows
+      if (/\b(see\s*page|hal\.?)\b/i.test(lines[i])) {
+        hasSeePageCol = true;
+      }
       break;
     }
   }
@@ -715,6 +891,7 @@ export function parsePartbookLinesToBom(
     const line = lines[i];
     if (
       isBomTableHeaderLine(line) ||
+      isLikelyPdfFooterLine(line) ||
       isLikelyUiChromeLine(line) ||
       /^(page|hal|scania|printed|copyright|group)\b/i.test(line)
     ) {
@@ -748,7 +925,11 @@ export function parsePartbookLinesToBom(
   for (let idx = bomStartIdx; idx < lines.length; idx += 1) {
     const line = lines[idx];
 
-    // Skip obvious header/footer rows only when they do not contain a 5+ digit part number
+    if (isLikelyPdfFooterLine(line)) {
+      continue;
+    }
+
+    // Skip obvious header/page rows when they do not contain a 5+ char part number
     const hasLongNumber = /\d[\d\s.\-/]{3,}\d/.test(line);
     if (
       !hasLongNumber &&
@@ -776,21 +957,28 @@ export function parsePartbookLinesToBom(
     // Strategy A: Multi-column layout (search any column for the Part Number)
     if (cols.length >= 2) {
       for (let cIdx = 0; cIdx < cols.length; cIdx += 1) {
-        const hit = tryExtractPartFromCell(cols[cIdx]);
+        let detectedPrevPos = '';
+        if (cIdx > 0) {
+          for (let pIdx = cIdx - 1; pIdx >= 0; pIdx -= 1) {
+            const candidatePos = cleanPosCandidate(cols[pIdx]);
+            if (candidatePos) {
+              detectedPrevPos = candidatePos;
+              break;
+            }
+            if (pIdx === 0 && isOcrOneLookalikeToken(cols[pIdx])) {
+              detectedPrevPos = '1';
+              break;
+            }
+          }
+        }
+        const hit = tryExtractPartFromCell(cols[cIdx], Boolean(detectedPrevPos));
         if (!hit) continue;
 
         partNumber = hit.partNumber;
         if (hit.pos) {
           pos = hit.pos;
-        } else if (cIdx > 0) {
-          // Check preceding columns from right to left for Pos
-          for (let pIdx = cIdx - 1; pIdx >= 0; pIdx -= 1) {
-            const candidatePos = cleanPosCandidate(cols[pIdx]);
-            if (candidatePos) {
-              pos = candidatePos;
-              break;
-            }
-          }
+        } else if (detectedPrevPos) {
+          pos = detectedPrevPos;
         }
 
         const otherCols: string[] = [];
@@ -805,7 +993,13 @@ export function parsePartbookLinesToBom(
         }
         for (let oIdx = 0; oIdx < cols.length; oIdx += 1) {
           if (oIdx === cIdx) continue;
-          if (!hit.pos && pos && oIdx < cIdx && cleanPosCandidate(cols[oIdx]) === pos) {
+          if (
+            !hit.pos &&
+            pos &&
+            oIdx < cIdx &&
+            (cleanPosCandidate(cols[oIdx]) === pos ||
+              (oIdx === 0 && pos === '1' && isOcrOneLookalikeToken(cols[oIdx])))
+          ) {
             continue;
           }
           otherCols.push(
@@ -821,12 +1015,19 @@ export function parsePartbookLinesToBom(
       }
     }
 
-    // Strategy B: Single-space / collapsed-column line scanning (handles any column order + spaced Scania part numbers)
+    // Strategy B: Single-space / collapsed-column line scanning (handles spaced part numbers split across tabs too)
     if (!partNumber) {
-      const words = line.split(/\s+/).filter(Boolean);
+      const words = line
+        .replace(/[\]|¦]+/g, ' ')
+        .split(/\s+/)
+        .filter(Boolean);
       if (words.length >= 1) {
-        const firstPos = cleanPosCandidate(words[0]);
-        const matchAtZero = matchSpacedPartNumberAt(words, 0);
+        const firstPos =
+          cleanPosCandidate(words[0]) ||
+          (isOcrOneLookalikeToken(words[0]) ? '1' : null);
+        const matchAtZero = isOcrOneLookalikeToken(words[0])
+          ? null
+          : matchSpacedPartNumberAt(words, 0);
 
         if (matchAtZero && matchAtZero.consumed >= 3) {
           partNumber = matchAtZero.partNumber;
@@ -842,8 +1043,10 @@ export function parsePartbookLinesToBom(
               partNumber = match.partNumber;
               if (offset === 1 && firstPos) {
                 pos = firstPos;
-              } else if (wIdx > 0 && cleanPosCandidate(words[0])) {
-                pos = cleanPosCandidate(words[0]) || '';
+              } else if (wIdx > 0) {
+                pos =
+                  cleanPosCandidate(words[0]) ||
+                  (isOcrOneLookalikeToken(words[0]) ? '1' : '');
               }
 
               const beforeStart = pos ? 1 : 0;
@@ -859,6 +1062,18 @@ export function parsePartbookLinesToBom(
     }
 
     if (!partNumber) continue;
+
+    // Normalize any slipped "<1-3 digit pos>/<5+ digit part>" token (e.g. "1/1849399" -> "1849399")
+    const slashedNormalized = partNumber.match(/^(\d{1,3})[/:](\d{5,14})$/);
+    if (slashedNormalized && isLikelyPartNumberToken(slashedNormalized[2])) {
+      if (!pos) pos = slashedNormalized[1];
+      partNumber = slashedNormalized[2];
+    }
+
+    // Clean any header tokens if OCR accidentally merged the header line with Row #1
+    if (remainingDescTokens.length >= 2 && isBomTableHeaderLine(remainingDescTokens.slice(0, 4).join(' '))) {
+      remainingDescTokens = stripMergedHeaderPrefix(remainingDescTokens);
+    }
 
     const { qty, note, supersession, descTokens } = extractTrailingQtyAndNote(
       remainingDescTokens,
@@ -948,18 +1163,18 @@ export async function extractPdfPageTextAndBom(
   // Strictly transitive sort by Y then X before clustering rows
   cells.sort((a, b) => a.y - b.y || a.x - b.x);
 
-  const heights = cells.map((c) => c.charHeight).sort((a, b) => a - b);
-  const medianHeight = heights.length > 0 ? heights[Math.floor(heights.length / 2)] : 9;
-  const rowYTol = Math.max(4.5, Math.min(8.5, medianHeight * 0.58));
-
   const rows: TextCell[][] = [];
   for (const cell of cells) {
     const lastRow = rows[rows.length - 1];
-    if (lastRow && Math.abs(lastRow[0].y - cell.y) <= rowYTol) {
-      lastRow.push(cell);
-    } else {
-      rows.push([cell]);
+    if (lastRow) {
+      const pairH = Math.min(lastRow[0].charHeight, cell.charHeight);
+      const localYTol = Math.max(3.5, Math.min(8.0, pairH * 0.52));
+      if (Math.abs(lastRow[0].y - cell.y) <= localYTol) {
+        lastRow.push(cell);
+        continue;
+      }
     }
+    rows.push([cell]);
   }
 
   const rawLines = rows.map((row) => {

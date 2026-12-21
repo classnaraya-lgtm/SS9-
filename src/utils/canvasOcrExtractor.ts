@@ -115,23 +115,24 @@ function buildPreparedOcrCanvas(
 
   const dw = Math.max(16, Math.round(sw * scale));
   const dh = Math.max(16, Math.round(sh * scale));
+  const pad = 12;
 
   const offscreen = document.createElement('canvas');
-  offscreen.width = dw;
-  offscreen.height = dh;
+  offscreen.width = dw + pad * 2;
+  offscreen.height = dh + pad * 2;
   const ctx = offscreen.getContext('2d');
   if (!ctx) {
     throw new Error('Canvas 2D context tidak tersedia untuk OCR.');
   }
 
   ctx.fillStyle = '#FFFFFF';
-  ctx.fillRect(0, 0, dw, dh);
+  ctx.fillRect(0, 0, offscreen.width, offscreen.height);
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
   if ('filter' in ctx) {
     ctx.filter = 'grayscale(100%) contrast(115%)';
   }
-  ctx.drawImage(sourceCanvas, sx, sy, sw, sh, 0, 0, dw, dh);
+  ctx.drawImage(sourceCanvas, sx, sy, sw, sh, pad, pad, dw, dh);
   return offscreen;
 }
 
@@ -176,26 +177,23 @@ function reconstructRowsFromBlocks(
     return { rawText: fallback, rows: [], imgHeight: maxY1 };
   }
 
-  const heights = words
-    .map((w) => w.h)
-    .filter((h) => h >= 5 && h <= 140)
-    .sort((a, b) => a - b);
-  const medianH = heights.length > 0 ? heights[Math.floor(heights.length / 2)] : 18;
-  const yTol = Math.max(6, Math.min(28, medianH * 0.68));
-
   words.sort((a, b) => (a.y0 + a.y1) / 2 - (b.y0 + b.y1) / 2 || a.x0 - b.x0);
 
-  const grouped: { sumY: number; avgY: number; words: OcrWordBox[] }[] = [];
+  const grouped: { anchorY: number; anchorH: number; sumY: number; words: OcrWordBox[] }[] = [];
   for (const wd of words) {
     const yc = (wd.y0 + wd.y1) / 2;
     const last = grouped[grouped.length - 1];
-    if (last && Math.abs(last.avgY - yc) <= yTol) {
-      last.words.push(wd);
-      last.sumY += yc;
-      last.avgY = last.sumY / last.words.length;
-    } else {
-      grouped.push({ sumY: yc, avgY: yc, words: [wd] });
+    if (last) {
+      const pairH = Math.min(last.anchorH, wd.h);
+      const localYTol = Math.max(5, Math.min(18, pairH * 0.50));
+      if (Math.abs(last.anchorY - yc) <= localYTol) {
+        last.words.push(wd);
+        last.sumY += yc;
+        last.anchorH = Math.max(last.anchorH, Math.min(wd.h, last.anchorH * 1.4));
+        continue;
+      }
     }
+    grouped.push({ anchorY: yc, anchorH: wd.h, sumY: yc, words: [wd] });
   }
 
   const reconstructedRows: ReconstructedRow[] = grouped
@@ -204,13 +202,16 @@ function reconstructRowsFromBlocks(
       let lineStr = '';
       for (let i = 0; i < row.words.length; i += 1) {
         if (i > 0) {
-          const gap = row.words[i].x0 - row.words[i - 1].x1;
-          lineStr += gap > Math.max(8, medianH * 1.08) ? '\t' : ' ';
+          const prevW = row.words[i - 1];
+          const currW = row.words[i];
+          const gap = currW.x0 - prevW.x1;
+          const localRefH = Math.max(6, Math.min(48, Math.min(prevW.h, currW.h)));
+          lineStr += gap > Math.max(8, localRefH * 1.05) ? '\t' : ' ';
         }
         lineStr += row.words[i].text;
       }
       return {
-        avgY: row.avgY,
+        avgY: row.sumY / row.words.length,
         text: lineStr.trim(),
         words: row.words,
       };
@@ -301,22 +302,37 @@ export async function runCanvasOcrAndParseBom(
         let bandY0 = Math.round(sh * 0.42);
         let bandY1 = sh;
 
-        // Narrow band around any detected header or part lines when present
+        // Narrow band around any detected header or part lines when present (excluding footer lines)
         const matchedRowYs = best.rows
-          .filter((r) => /\b(index|part\s*no|description|qty)\b/i.test(r.text) || /\d{5,}/.test(r.text))
+          .filter((r) => {
+            if (
+              /[©®]|\b(copyright|printed|printout|scania\s+cv\s+ab|http|www\.)\b/i.test(r.text) ||
+              /\b(page|hal\.?|halaman)\s*[:.]?\s*\d+\s*(?:\/|\bof\b|\bdari\b)/i.test(r.text)
+            ) {
+              return false;
+            }
+            return (
+              /\b(index|seq\.?|po\.?|pos\.?|item|part\s*(?:no|n0|nu|num|number)?|designation|description|qty|q['’]?ty)\b/i.test(
+                r.text
+              ) || /\d[\d\s.\-/]{4,}\d/.test(r.text)
+            );
+          })
           .map((r) => r.avgY);
         if (matchedRowYs.length >= 2 && best.preparedHeight > 0) {
           const minNorm = Math.min(...matchedRowYs) / best.preparedHeight;
           const maxNorm = Math.max(...matchedRowYs) / best.preparedHeight;
-          bandY0 = Math.max(0, Math.round((minNorm - 0.08) * sh));
-          bandY1 = Math.min(sh, Math.round((maxNorm + 0.12) * sh));
+          bandY0 = Math.max(0, Math.round((minNorm - 0.12) * sh));
+          bandY1 = Math.min(sh, Math.round((maxNorm + 0.10) * sh));
         }
 
         const bandH = bandY1 - bandY0;
         if (bandH >= 80 && bandH < sh * 0.92) {
           const second = await recognizePass(0, bandY0, sw, bandH);
           const secondScore = scoreBomExtraction(second.parsed.bomRows);
-          if (secondScore > bestScore) {
+          if (
+            secondScore > bestScore &&
+            second.parsed.bomRows.length >= best.parsed.bomRows.length
+          ) {
             best = second;
             bestScore = secondScore;
           }

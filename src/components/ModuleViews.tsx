@@ -8,6 +8,7 @@ import {
   Car,
   Check,
   CheckCircle2,
+  ChevronLeft,
   ChevronRight,
   Copy,
   Cpu,
@@ -247,9 +248,14 @@ const ManualDiagramCard: React.FC<{
 };
 
 const ManualDiagramZoomLightbox: React.FC<{
-  target: { url: string; caption: string } | null;
+  target: {
+    list: Array<{ url: string; caption: string }>;
+    index: number;
+  } | null;
+  onChangeIndex: (nextIndex: number) => void;
   onClose: () => void;
-}> = ({ target, onClose }) => {
+}> = ({ target, onChangeIndex, onClose }) => {
+  const currentItem = target ? target.list[target.index] || target.list[0] || null : null;
   const [baseSize, setBaseSize] = useState<{ width: number; height: number } | null>(null);
   const {
     zoom,
@@ -258,13 +264,32 @@ const ManualDiagramZoomLightbox: React.FC<{
     zoomIn,
     zoomOut,
     resetZoom,
-  } = usePinchZoom({ minZoom: 1, maxZoom: 8, resetKey: target?.url || '' });
+  } = usePinchZoom({ minZoom: 1, maxZoom: 8, resetKey: currentItem?.url || '' });
 
   useEffect(() => {
     setBaseSize(null);
-  }, [target?.url]);
+  }, [currentItem?.url]);
 
-  if (!target) return null;
+  useEffect(() => {
+    if (!target) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      } else if (e.key === 'ArrowLeft' && target.index > 0) {
+        e.preventDefault();
+        onChangeIndex(target.index - 1);
+      } else if (e.key === 'ArrowRight' && target.index < target.list.length - 1) {
+        e.preventDefault();
+        onChangeIndex(target.index + 1);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [target, onChangeIndex, onClose]);
+
+  if (!target || !currentItem) return null;
+
+  const hasMultiple = target.list.length > 1;
 
   return (
     <div
@@ -277,12 +302,39 @@ const ManualDiagramZoomLightbox: React.FC<{
       >
         <div className="px-4 py-2.5 bg-[#041E42] text-white flex flex-wrap items-center justify-between gap-2 shrink-0">
           <div className="min-w-0">
-            <h4 className="text-xs sm:text-sm font-bold truncate">{target.caption}</h4>
+            <h4 className="text-xs sm:text-sm font-bold truncate">{currentItem.caption}</h4>
             <p className="text-[11px] text-slate-300">
               Cubit layar (pinch) atau gunakan tombol +/- untuk memperbesar detail vektor
             </p>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
+            {hasMultiple && (
+              <div className="flex items-center gap-0.5 bg-white/10 border border-white/20 rounded px-1 py-0.5">
+                <button
+                  type="button"
+                  disabled={target.index <= 0}
+                  onClick={() => onChangeIndex(target.index - 1)}
+                  title="Gambar Sebelumnya (←)"
+                  aria-label="Gambar Sebelumnya"
+                  className="p-1 rounded hover:bg-white/15 disabled:opacity-35 text-white cursor-pointer"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+                <span className="font-mono text-[11px] text-white px-1.5 tabular-nums">
+                  {target.index + 1}/{target.list.length}
+                </span>
+                <button
+                  type="button"
+                  disabled={target.index >= target.list.length - 1}
+                  onClick={() => onChangeIndex(target.index + 1)}
+                  title="Gambar Berikutnya (→)"
+                  aria-label="Gambar Berikutnya"
+                  className="p-1 rounded hover:bg-white/15 disabled:opacity-35 text-white cursor-pointer"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
             <div className="flex items-center gap-0.5 bg-white/10 border border-white/20 rounded px-1 py-0.5">
               <button
                 type="button"
@@ -357,8 +409,8 @@ const ManualDiagramZoomLightbox: React.FC<{
               }
             >
               <img
-                src={target.url}
-                alt={target.caption}
+                src={currentItem.url}
+                alt={currentItem.caption}
                 referrerPolicy="no-referrer"
                 draggable={false}
                 onLoad={(e) => {
@@ -672,7 +724,10 @@ export const ManualsView: React.FC<{
   const [diagramError, setDiagramError] = useState<string | null>(null);
   const [pdfDiagramPickerOpen, setPdfDiagramPickerOpen] = useState(false);
   const [pdfDiagramTarget, setPdfDiagramTarget] = useState<'work' | 'function' | 'overview'>('work');
-  const [zoomedDiagram, setZoomedDiagram] = useState<{ url: string; caption: string } | null>(null);
+  const [zoomedDiagram, setZoomedDiagram] = useState<{
+    list: Array<{ url: string; caption: string }>;
+    index: number;
+  } | null>(null);
   const [resolvedPrintDiagrams, setResolvedPrintDiagrams] = useState<
     Array<{ url: string; caption?: string }>
   >([]);
@@ -1311,7 +1366,17 @@ export const ManualsView: React.FC<{
                             diagram={diag}
                             index={idx}
                             fallbackTitle={active.title}
-                            onZoom={(url, caption) => setZoomedDiagram({ url, caption })}
+                            onZoom={(url, caption) => {
+                              const fallbackList = resolvedPrintDiagrams.map((d, i) => ({
+                                url: d.url,
+                                caption:
+                                  (d.caption || '').trim() || `${active.title} — Gambar ${i + 1}`,
+                              }));
+                              setZoomedDiagram({
+                                list: fallbackList.length > idx ? fallbackList : [{ url, caption }],
+                                index: fallbackList.length > idx ? idx : 0,
+                              });
+                            }}
                           />
                         ))}
                       </div>
@@ -1403,7 +1468,18 @@ export const ManualsView: React.FC<{
                             diagram={diag}
                             index={idx}
                             fallbackTitle={`${active.title} — Function Description`}
-                            onZoom={(url, caption) => setZoomedDiagram({ url, caption })}
+                            onZoom={(url, caption) => {
+                              const fallbackList = resolvedFunctionPrintDiagrams.map((d, i) => ({
+                                url: d.url,
+                                caption:
+                                  (d.caption || '').trim() ||
+                                  `${active.title} — Function Description — Gambar ${i + 1}`,
+                              }));
+                              setZoomedDiagram({
+                                list: fallbackList.length > idx ? fallbackList : [{ url, caption }],
+                                index: fallbackList.length > idx ? idx : 0,
+                              });
+                            }}
                           />
                         ))}
                       </div>
@@ -1557,7 +1633,18 @@ export const ManualsView: React.FC<{
                             diagram={diag}
                             index={idx}
                             fallbackTitle={`${active.title} — Overview`}
-                            onZoom={(url, caption) => setZoomedDiagram({ url, caption })}
+                            onZoom={(url, caption) => {
+                              const fallbackList = resolvedOverviewPrintDiagrams.map((d, i) => ({
+                                url: d.url,
+                                caption:
+                                  (d.caption || '').trim() ||
+                                  `${active.title} — Overview — Gambar ${i + 1}`,
+                              }));
+                              setZoomedDiagram({
+                                list: fallbackList.length > idx ? fallbackList : [{ url, caption }],
+                                index: fallbackList.length > idx ? idx : 0,
+                              });
+                            }}
                           />
                         ))}
                       </div>
@@ -1991,6 +2078,9 @@ export const ManualsView: React.FC<{
 
       <ManualDiagramZoomLightbox
         target={zoomedDiagram}
+        onChangeIndex={(nextIdx) =>
+          setZoomedDiagram((prev) => (prev ? { ...prev, index: nextIdx } : null))
+        }
         onClose={() => setZoomedDiagram(null)}
       />
 
