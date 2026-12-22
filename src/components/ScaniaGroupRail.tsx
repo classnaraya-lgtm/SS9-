@@ -5,18 +5,15 @@ import {
   ArrowRight,
   ArrowUp,
   Check,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Edit3,
-  FileText,
   FolderTree,
   Minus,
   Pin,
   PinOff,
   Plus,
   RotateCcw,
-  Search,
   Trash2,
   X,
 } from 'lucide-react';
@@ -27,113 +24,6 @@ export interface SubgroupNavItem {
   id: string;
   code: string;
   title: string;
-  /** Optional parent sub-group code (e.g. "18-75") for nested tree display. */
-  parentCode?: string;
-  /** Optional parent sub-group title (e.g. "Air conditioning"). */
-  parentTitle?: string;
-}
-
-type SubgroupTreeNode =
-  | {
-      kind: 'leaf';
-      key: string;
-      item: SubgroupNavItem;
-    }
-  | {
-      kind: 'group';
-      key: string;
-      code: string;
-      title: string;
-      items: SubgroupNavItem[];
-    };
-
-function deriveAutoParentCode(code: string): string | null {
-  const clean = (code || '').trim();
-  if (!clean) return null;
-  // Match 4-segment codes like "WM-18-75-01" -> "WM-18-75"
-  const fourSeg = clean.match(/^([A-Za-z]+[-_][0-9]+[-_][0-9]+)[-_./\s]+[A-Za-z0-9]+$/);
-  if (fourSeg) return fourSeg[1];
-  // Match numeric subgroup children like "18-75-01" -> "18-75", "18-75.1" -> "18-75", "18-75 A" -> "18-75"
-  const numericSub = clean.match(/^([0-9]+[-_][0-9]+)[-_./\s]+[A-Za-z0-9]+$/);
-  if (numericSub) return numericSub[1];
-  return null;
-}
-
-function buildSubgroupTree(items: SubgroupNavItem[]): SubgroupTreeNode[] {
-  if (items.length === 0) return [];
-
-  // Count occurrences of exact codes and auto-derived parent prefixes
-  const exactCodeCounts = new Map<string, number>();
-  const autoParentCounts = new Map<string, number>();
-  for (const item of items) {
-    const codeKey = item.code.trim().toUpperCase();
-    if (codeKey) {
-      exactCodeCounts.set(codeKey, (exactCodeCounts.get(codeKey) || 0) + 1);
-    }
-    if (!item.parentCode && !item.parentTitle) {
-      const autoParent = deriveAutoParentCode(item.code);
-      if (autoParent) {
-        const key = autoParent.toUpperCase();
-        autoParentCounts.set(key, (autoParentCounts.get(key) || 0) + 1);
-      }
-    }
-  }
-
-  const nodes: SubgroupTreeNode[] = [];
-  const groupMap = new Map<string, Extract<SubgroupTreeNode, { kind: 'group' }>>();
-
-  for (const item of items) {
-    const explicitCode = (item.parentCode || '').trim();
-    const explicitTitle = (item.parentTitle || '').trim();
-
-    let groupKey: string | null = null;
-    let groupCode = '';
-    let groupTitle = '';
-
-    if (explicitCode || explicitTitle) {
-      groupCode = explicitCode;
-      groupTitle = explicitTitle;
-      groupKey = `explicit:${(explicitCode || explicitTitle).toUpperCase()}`;
-    } else {
-      const autoParent = deriveAutoParentCode(item.code);
-      if (autoParent && (autoParentCounts.get(autoParent.toUpperCase()) || 0) >= 2) {
-        groupCode = autoParent;
-        groupKey = `auto:${autoParent.toUpperCase()}`;
-      } else {
-        const exactUpper = item.code.trim().toUpperCase();
-        if (exactUpper && (exactCodeCounts.get(exactUpper) || 0) >= 2) {
-          groupCode = item.code.trim();
-          groupKey = `exact:${exactUpper}`;
-        }
-      }
-    }
-
-    if (groupKey) {
-      let existing = groupMap.get(groupKey);
-      if (!existing) {
-        existing = {
-          kind: 'group',
-          key: groupKey,
-          code: groupCode,
-          title: groupTitle,
-          items: [],
-        };
-        groupMap.set(groupKey, existing);
-        nodes.push(existing);
-      } else if (!existing.title && groupTitle) {
-        existing.title = groupTitle;
-      }
-      existing.items.push(item);
-    } else {
-      nodes.push({
-        kind: 'leaf',
-        key: `leaf:${item.id}`,
-        item,
-      });
-    }
-  }
-
-  return nodes;
 }
 
 interface ScaniaMultiShellProps {
@@ -222,8 +112,8 @@ export const ScaniaMultiShell: React.FC<ScaniaMultiShellProps> = ({
     }
   });
   const activeSubgroupBtnRef = useRef<HTMLButtonElement | null>(null);
-  const [treeQuery, setTreeQuery] = useState('');
-  const [expandedGroupKeys, setExpandedGroupKeys] = useState<string[]>([]);
+  const [panelView, setPanelView] = useState<'groups' | 'subgroups'>('groups');
+  const isPanelVisible = treeOpen || treePinned;
 
   const effectiveActiveId = useMemo(() => {
     if (activeSubgroupId && subgroups.some((s) => s.id === activeSubgroupId)) {
@@ -231,45 +121,6 @@ export const ScaniaMultiShell: React.FC<ScaniaMultiShellProps> = ({
     }
     return subgroups[0]?.id || null;
   }, [subgroups, activeSubgroupId]);
-
-  const filteredSubgroupsForTree = useMemo(() => {
-    const q = treeQuery.trim().toLowerCase();
-    if (!q) return subgroups;
-    return subgroups.filter(
-      (s) =>
-        s.code.toLowerCase().includes(q) ||
-        s.title.toLowerCase().includes(q) ||
-        (s.parentCode || '').toLowerCase().includes(q) ||
-        (s.parentTitle || '').toLowerCase().includes(q)
-    );
-  }, [subgroups, treeQuery]);
-
-  const treeNodes = useMemo(
-    () => buildSubgroupTree(filteredSubgroupsForTree),
-    [filteredSubgroupsForTree]
-  );
-
-  // Clear tree filter when switching main group
-  useEffect(() => {
-    setTreeQuery('');
-  }, [selectedGroupCode]);
-
-  // Auto-expand the parent folder containing the currently active item
-  useEffect(() => {
-    if (!effectiveActiveId) return;
-    const owner = treeNodes.find(
-      (n) => n.kind === 'group' && n.items.some((it) => it.id === effectiveActiveId)
-    );
-    if (owner) {
-      setExpandedGroupKeys((prev) => (prev.includes(owner.key) ? prev : [...prev, owner.key]));
-    }
-  }, [effectiveActiveId, treeNodes]);
-
-  const toggleGroupExpand = (key: string) => {
-    setExpandedGroupKeys((prev) =>
-      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
-    );
-  };
 
   const activeSubgroupIdx = useMemo(() => {
     if (!effectiveActiveId) return -1;
@@ -298,165 +149,22 @@ export const ScaniaMultiShell: React.FC<ScaniaMultiShellProps> = ({
   };
 
   useEffect(() => {
-    if ((treeOpen || treePinned) && activeSubgroupBtnRef.current) {
+    if (isPanelVisible && panelView === 'subgroups' && activeSubgroupBtnRef.current) {
       activeSubgroupBtnRef.current.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     }
-  }, [effectiveActiveId, treeOpen, treePinned]);
+  }, [effectiveActiveId, isPanelVisible, panelView]);
 
-  const renderTreeNodes = (closeOnSelect: boolean) => {
-    if (subgroups.length === 0) {
-      return (
-        <p className="py-8 px-3 text-xs text-slate-500 text-center">
-          Belum ada sub-menu pada grup {selectedGroupCode}.
-        </p>
-      );
+  const unpinAndClose = () => {
+    if (treePinned) {
+      setTreePinned(false);
+      try {
+        window.localStorage.setItem('portal_ss9_subgroup_pinned', '0');
+      } catch {
+        // ignore
+      }
     }
-
-    if (treeNodes.length === 0) {
-      return (
-        <p className="py-6 px-3 text-xs text-slate-500 text-center">
-          Tidak ada sub-menu yang cocok dengan &ldquo;{treeQuery.trim()}&rdquo;.
-        </p>
-      );
-    }
-
-    const isSearching = Boolean(treeQuery.trim());
-
-    return (
-      <div className="relative pl-3 space-y-1">
-        {/* Outer vertical tree trunk line */}
-        <span
-          aria-hidden="true"
-          className="pointer-events-none absolute left-0 top-0 bottom-3 w-[1.5px] bg-slate-400/80"
-        />
-
-        {treeNodes.map((node) => {
-          if (node.kind === 'leaf') {
-            const sg = node.item;
-            const isActive = sg.id === effectiveActiveId;
-            return (
-              <div key={node.key} className="relative">
-                <span
-                  aria-hidden="true"
-                  className="pointer-events-none absolute -left-3 top-1/2 -translate-y-px w-3 h-[1.5px] bg-slate-400/80"
-                />
-                <button
-                  ref={isActive ? activeSubgroupBtnRef : undefined}
-                  type="button"
-                  onClick={() => {
-                    onSelectSubgroup(sg.id);
-                    if (closeOnSelect) {
-                      onToggleTree(false);
-                    }
-                  }}
-                  className={`w-full text-left px-2.5 py-2 rounded-[2px] border flex items-start gap-2.5 text-[12px] leading-snug transition-colors duration-150 cursor-pointer ${
-                    isActive
-                      ? 'bg-[#AEB9C8] border-[#96A4B6] text-[#041E42] font-bold'
-                      : 'bg-white border-slate-200 text-[#005EA8] hover:bg-[#F3F7FB] hover:border-[#BFD4E8]'
-                  }`}
-                >
-                  <span className="font-mono shrink-0 tabular-nums text-[11.5px] pt-px">
-                    {sg.code}
-                  </span>
-                  <span className="min-w-0 break-words">{sg.title}</span>
-                </button>
-              </div>
-            );
-          }
-
-          const hasActiveChild = node.items.some((it) => it.id === effectiveActiveId);
-          const isExpanded = isSearching || expandedGroupKeys.includes(node.key);
-          const fallbackTitle = node.title || `${node.items.length} dokumen`;
-
-          return (
-            <div key={node.key} className="relative">
-              {/* Outer horizontal connector tick into Level-1 group row */}
-              <span
-                aria-hidden="true"
-                className="pointer-events-none absolute -left-3 top-[17px] w-3 h-[1.5px] bg-slate-400/80"
-              />
-              <button
-                type="button"
-                aria-expanded={isExpanded}
-                onClick={() => toggleGroupExpand(node.key)}
-                className={`w-full text-left px-2.5 py-2 rounded-[2px] border flex items-start justify-between gap-2 text-[12px] leading-snug transition-colors duration-150 cursor-pointer ${
-                  isExpanded || hasActiveChild
-                    ? 'bg-[#AEB9C8] border-[#96A4B6] text-[#041E42] font-bold'
-                    : 'bg-white border-slate-200 text-[#005EA8] hover:bg-[#F3F7FB] hover:border-[#BFD4E8]'
-                }`}
-              >
-                <span className="flex items-start gap-2.5 min-w-0">
-                  {node.code && (
-                    <span className="font-mono shrink-0 tabular-nums text-[11.5px] pt-px">
-                      {node.code}
-                    </span>
-                  )}
-                  <span className="min-w-0 break-words">{fallbackTitle}</span>
-                </span>
-                <span className="flex items-center gap-1 shrink-0 pt-0.5">
-                  <span
-                    className={`text-[10.5px] tabular-nums font-medium ${
-                      isExpanded || hasActiveChild ? 'text-[#041E42]/80' : 'text-slate-400'
-                    }`}
-                  >
-                    {node.items.length}
-                  </span>
-                  {isExpanded ? (
-                    <ChevronDown className="w-3.5 h-3.5 shrink-0" />
-                  ) : (
-                    <ChevronRight className="w-3.5 h-3.5 shrink-0" />
-                  )}
-                </span>
-              </button>
-
-              {/* Nested Level-2 child document branch */}
-              {isExpanded && (
-                <div className="relative ml-2.5 pl-3 pt-1 pb-0.5 space-y-1">
-                  {/* Inner vertical connector trunk line */}
-                  <span
-                    aria-hidden="true"
-                    className="pointer-events-none absolute left-0 top-0 bottom-3.5 w-[1.5px] bg-slate-400/80"
-                  />
-                  {node.items.map((child) => {
-                    const isChildActive = child.id === effectiveActiveId;
-                    return (
-                      <div key={child.id} className="relative">
-                        <span
-                          aria-hidden="true"
-                          className="pointer-events-none absolute -left-3 top-1/2 -translate-y-px w-3 h-[1.5px] bg-slate-400/80"
-                        />
-                        <button
-                          ref={isChildActive ? activeSubgroupBtnRef : undefined}
-                          type="button"
-                          onClick={() => {
-                            onSelectSubgroup(child.id);
-                            if (closeOnSelect) {
-                              onToggleTree(false);
-                            }
-                          }}
-                          className={`w-full text-left px-2.5 py-2 rounded-[2px] border flex items-start gap-2 text-[12px] leading-snug transition-colors duration-150 cursor-pointer ${
-                            isChildActive
-                              ? 'bg-[#EAF2FA] border-[#6FA3D2] text-[#041E42] font-semibold'
-                              : 'bg-white border-slate-200 text-[#005EA8] hover:bg-[#F3F7FB] hover:border-[#BFD4E8]'
-                          }`}
-                        >
-                          <FileText
-                            className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${
-                              isChildActive ? 'text-[#041E42]' : 'text-[#0070D2]'
-                            }`}
-                          />
-                          <span className="min-w-0 break-words">{child.title}</span>
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
-    );
+    setPanelView('groups');
+    onToggleTree(false);
   };
 
   useEffect(() => {
@@ -604,7 +312,14 @@ export const ScaniaMultiShell: React.FC<ScaniaMultiShellProps> = ({
         <div className="px-3 py-2 bg-[#041E42] text-white flex items-center justify-between gap-2">
           <button
             type="button"
-            onClick={() => onToggleTree(!treeOpen)}
+            onClick={() => {
+              if (!treeOpen) {
+                setPanelView('groups');
+                onToggleTree(true);
+              } else {
+                onToggleTree(false);
+              }
+            }}
             className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer min-w-0"
           >
             <FolderTree className="w-3.5 h-3.5 shrink-0" />
@@ -686,6 +401,7 @@ export const ScaniaMultiShell: React.FC<ScaniaMultiShellProps> = ({
                   title={`${grp.code} - ${groupTitlesOverride?.[grp.code] || grp.title} (${count})`}
                   onClick={() => {
                     onSelectGroupCode(grp.code);
+                    setPanelView('subgroups');
                     onToggleTree(true);
                   }}
                   className={`px-2 py-1 rounded text-xs font-mono shrink-0 cursor-pointer tabular-nums ${
@@ -724,139 +440,418 @@ export const ScaniaMultiShell: React.FC<ScaniaMultiShellProps> = ({
 
         {treeOpen && (
           <div className="bg-white">
-            <div className="px-3 py-2 bg-[#F8FAFC] border-b border-slate-200 flex items-center justify-between gap-2">
-              <span className="text-xs font-bold text-[#041E42] truncate">
-                {selectedGroupCode} {currentTitle}
-              </span>
+            {panelView === 'groups' ? (
+              <>
+                <div className="px-3.5 py-2 bg-slate-50 border-b border-slate-200 text-slate-800 text-xs font-bold flex items-center justify-between gap-2">
+                  <span className="truncate">Pilih Grup Utama</span>
+                  {canManageGroups && (
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => openGroupManager('add')}
+                        title="Tambah Sub-Menu Grup"
+                        className="p-0.5 rounded bg-white border border-slate-200 hover:bg-slate-100 text-[#041E42] cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openGroupManager('remove')}
+                        disabled={groups.length <= 1}
+                        title="Kurangi / Hapus Sub-Menu Grup"
+                        className="p-0.5 rounded bg-white border border-slate-200 hover:bg-red-50 text-red-600 disabled:opacity-40 cursor-pointer"
+                      >
+                        <Minus className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+                <div className="max-h-64 overflow-y-auto divide-y divide-slate-200/80">
+                  {groups.map((grp) => {
+                    const isSelected = grp.code === selectedGroupCode;
+                    const grpTitle = groupTitlesOverride?.[grp.code] || grp.title;
+                    return (
+                      <button
+                        key={grp.code}
+                        type="button"
+                        onClick={() => {
+                          onSelectGroupCode(grp.code);
+                          setPanelView('subgroups');
+                        }}
+                        className={`w-full flex items-center text-left text-xs cursor-pointer transition-colors ${
+                          isSelected
+                            ? 'bg-slate-100 font-semibold text-[#041E42]'
+                            : 'bg-white text-slate-800 hover:bg-slate-50'
+                        }`}
+                      >
+                        <span className="w-11 h-9 shrink-0 flex items-center justify-center border-r border-slate-200/80 font-sans tabular-nums text-[11.5px]">
+                          {grp.code}
+                        </span>
+                        <span className="flex-1 px-3 py-2 truncate">{grpTitle}</span>
+                        <ChevronRight className="w-3.5 h-3.5 mr-2.5 text-slate-400 shrink-0" />
+                      </button>
+                    );
+                  })}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onToggleTree(false)}
+                  className="w-full px-3.5 py-2 border-t border-slate-200 bg-white text-xs font-bold text-slate-900 flex items-center gap-2 cursor-pointer"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>Hide</span>
+                </button>
+              </>
+            ) : (
+              <>
+                <div className="px-3.5 py-2 bg-[#9FAAB8] text-slate-900 text-xs font-bold flex items-center justify-between gap-2">
+                  <span className="truncate">{currentTitle}</span>
+                  {canManageGroups && (
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => openGroupManager('add')}
+                        title="Tambah Sub-Menu Grup"
+                        className="p-0.5 rounded bg-white/80 hover:bg-white text-[#041E42] cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openGroupManager('remove')}
+                        disabled={groups.length <= 1}
+                        title="Kurangi / Hapus Sub-Menu Grup"
+                        className="p-0.5 rounded bg-white/80 hover:bg-white text-red-600 disabled:opacity-40 cursor-pointer"
+                      >
+                        <Minus className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+                <div className="px-3 py-1.5 max-h-56 overflow-y-auto">
+                  {subgroups.length === 0 ? (
+                    <p className="text-xs text-slate-500 py-3 text-center">
+                      Belum ada sub-menu pada grup {selectedGroupCode}.
+                    </p>
+                  ) : (
+                    <div className="relative ml-2 pl-3.5 border-l border-slate-400/75">
+                      {subgroups.map((sg) => {
+                        const isActive = sg.id === activeSubgroupId;
+                        return (
+                          <button
+                            key={sg.id}
+                            type="button"
+                            onClick={() => {
+                              onSelectSubgroup(sg.id);
+                              setPanelView('groups');
+                              onToggleTree(false);
+                            }}
+                            className={`relative w-full text-left py-2 px-2 border-b border-slate-100 last:border-b-0 flex items-baseline gap-2.5 text-xs cursor-pointer ${
+                              isActive
+                                ? 'bg-slate-100 font-bold text-[#041E42]'
+                                : 'text-[#0070D2] hover:bg-slate-50'
+                            }`}
+                          >
+                            <span
+                              aria-hidden="true"
+                              className="absolute -left-3.5 top-1/2 w-3 h-px bg-slate-400/75"
+                            />
+                            <span className="font-mono shrink-0 tabular-nums">{sg.code}</span>
+                            <span className="leading-snug">{sg.title}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPanelView('groups')}
+                  title="Kembali ke daftar judul grup utama"
+                  className="w-full px-3.5 py-2 border-t border-slate-200 bg-white text-xs font-bold text-slate-900 flex items-center gap-2 cursor-pointer"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>Kembali</span>
+                </button>
+              </>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Desktop Stage 1: Full Main Group List (Codes + Titles Aligned) OR Stage 2/Collapsed Narrow Rail */}
+      {isPanelVisible && panelView === 'groups' ? (
+        <aside
+          aria-label="Daftar Grup Utama"
+          className="hidden lg:flex w-[280px] shrink-0 bg-white border-r border-slate-200 flex-col justify-between h-full select-none no-print"
+        >
+          <div className="px-3 py-2 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between gap-2 shrink-0">
+            <span className="text-xs font-semibold text-slate-700 truncate">Daftar Grup</span>
+            <div className="flex items-center gap-1 shrink-0">
               {canManageGroups && (
-                <div className="flex items-center gap-1 shrink-0">
+                <>
                   <button
                     type="button"
                     onClick={() => openGroupManager('add')}
-                    title="Tambah Sub-Menu Grup"
-                    className="p-1 rounded border border-slate-200 bg-white hover:bg-slate-100 text-[#041E42] cursor-pointer"
+                    title="Tambah Sub-Menu Grup (Engine, Transmisi, dll)"
+                    aria-label="Tambah Sub-Menu Grup"
+                    className="p-1 rounded bg-white border border-slate-200 text-[#041E42] hover:bg-slate-100 cursor-pointer"
                   >
-                    <Plus className="w-3.5 h-3.5" />
+                    <Plus className="w-3 h-3" />
                   </button>
                   <button
                     type="button"
                     onClick={() => openGroupManager('remove')}
                     disabled={groups.length <= 1}
                     title="Kurangi / Hapus Sub-Menu Grup"
-                    className="p-1 rounded border border-slate-200 bg-white hover:bg-red-50 text-red-600 disabled:opacity-40 cursor-pointer"
+                    aria-label="Kurangi Sub-Menu Grup"
+                    className="p-1 rounded bg-white border border-slate-200 text-red-600 hover:bg-red-50 disabled:opacity-35 cursor-pointer"
                   >
-                    <Minus className="w-3.5 h-3.5" />
+                    <Minus className="w-3 h-3" />
                   </button>
-                </div>
+                </>
               )}
+              <button
+                type="button"
+                onClick={togglePinTree}
+                title={
+                  treePinned
+                    ? 'Lepas sematan (panel otomatis tertutup setelah memilih item)'
+                    : 'Sematkan panel agar tetap terbuka saat berpindah item'
+                }
+                aria-label={treePinned ? 'Lepas sematan panel' : 'Sematkan panel sub-menu'}
+                className={`p-1 rounded border cursor-pointer transition-colors ${
+                  treePinned
+                    ? 'bg-[#041E42] border-[#041E42] text-white'
+                    : 'bg-white border-slate-200 hover:bg-slate-100 text-slate-600'
+                }`}
+              >
+                {treePinned ? <PinOff className="w-3 h-3" /> : <Pin className="w-3 h-3" />}
+              </button>
             </div>
-            {subgroups.length >= 5 && (
-              <div className="px-2.5 py-2 border-b border-slate-200 bg-white">
-                <div className="relative">
-                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type="text"
-                    value={treeQuery}
-                    onChange={(e) => setTreeQuery(e.target.value)}
-                    placeholder="Cari sub-menu atau dokumen..."
-                    className="w-full pl-8 pr-7 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded focus:outline-none focus:border-[#0070D2] focus:bg-white"
-                  />
-                  {treeQuery && (
+          </div>
+
+          <div className="flex-1 overflow-y-auto divide-y divide-slate-200/80">
+            {groups.map((grp) => {
+              const isSelected = grp.code === selectedGroupCode;
+              const grpTitle = groupTitlesOverride?.[grp.code] || grp.title;
+              const count = countsByGroup[grp.code] || 0;
+              return (
+                <button
+                  key={grp.code}
+                  type="button"
+                  title={`${grp.code} - ${grpTitle} (${count} item)`}
+                  onClick={() => {
+                    onSelectGroupCode(grp.code);
+                    setPanelView('subgroups');
+                  }}
+                  className={`w-full h-9 flex items-center text-left transition-colors cursor-pointer ${
+                    isSelected
+                      ? 'bg-slate-100/90 text-[#041E42] font-semibold'
+                      : 'bg-white text-slate-800 hover:bg-slate-50'
+                  }`}
+                >
+                  <span className="w-[42px] h-full shrink-0 flex items-center justify-center border-r border-slate-200/80 text-[11.5px] font-sans tabular-nums">
+                    {grp.code}
+                  </span>
+                  <span className="flex-1 min-w-0 px-3 text-xs truncate">{grpTitle}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            onClick={unpinAndClose}
+            className="w-full h-9 px-3.5 border-t border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-900 flex items-center gap-2.5 shrink-0 cursor-pointer"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>Hide</span>
+          </button>
+        </aside>
+      ) : (
+        <>
+          {/* Desktop Compact Scania Multi Group Strip */}
+          <aside
+            aria-label="Main Groups"
+            className="hidden lg:flex w-[42px] shrink-0 bg-white border-r border-slate-200 flex-col justify-between h-full select-none no-print"
+          >
+            <div className="flex-1 overflow-y-auto divide-y divide-slate-200/70">
+              {groups.map((grp) => {
+                const isSelected = grp.code === selectedGroupCode;
+                const count = countsByGroup[grp.code] || 0;
+                const grpTitle = groupTitlesOverride?.[grp.code] || grp.title;
+                return (
+                  <button
+                    key={grp.code}
+                    type="button"
+                    title={`${grp.code} - ${grpTitle} (${count} item)`}
+                    onClick={() => {
+                      if (isSelected && isPanelVisible && panelView === 'subgroups') {
+                        setPanelView('groups');
+                      } else {
+                        onSelectGroupCode(grp.code);
+                        setPanelView('subgroups');
+                        onToggleTree(true);
+                      }
+                    }}
+                    className={`w-full h-8 flex items-center justify-center relative text-[11px] font-sans tabular-nums transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'bg-[#C8D0DC] text-[#041E42] font-bold'
+                        : 'bg-white text-slate-800 hover:bg-slate-100'
+                    }`}
+                  >
+                    {isSelected && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute left-0 top-0 bottom-0 w-[3px] bg-[#041E42]"
+                      />
+                    )}
+                    <span className="truncate px-0.5">{grp.code}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {canManageGroups && (
+              <div className="border-t border-slate-200 divide-y divide-slate-200 shrink-0 bg-slate-50/70">
+                <button
+                  type="button"
+                  onClick={() => openGroupManager('add')}
+                  title="Tambah Sub-Menu Grup (Engine, Transmisi, dll)"
+                  aria-label="Tambah Sub-Menu Grup"
+                  className="w-full h-8 flex items-center justify-center text-[#041E42] hover:bg-slate-200/70 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openGroupManager('remove')}
+                  disabled={groups.length <= 1}
+                  title="Kurangi / Hapus Sub-Menu Grup"
+                  aria-label="Kurangi Sub-Menu Grup"
+                  className="w-full h-8 flex items-center justify-center text-red-600 hover:bg-red-50 disabled:opacity-35 cursor-pointer"
+                >
+                  <Minus className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                if (isPanelVisible) {
+                  setPanelView('groups');
+                } else {
+                  setPanelView('groups');
+                  onToggleTree(true);
+                }
+              }}
+              title={isPanelVisible ? 'Kembali ke Daftar Grup' : 'Tampilkan Daftar Grup'}
+              className="h-9 border-t border-slate-200 flex items-center justify-center text-slate-800 hover:bg-slate-100 hover:text-[#041E42] shrink-0 cursor-pointer"
+            >
+              {isPanelVisible ? (
+                <ArrowLeft className="w-3.5 h-3.5" />
+              ) : (
+                <ArrowRight className="w-3.5 h-3.5" />
+              )}
+            </button>
+          </aside>
+
+          {/* Desktop Stage 2: Selected Group Sub-Menu Tree (Shown immediately beside 00-20 rail) */}
+          {isPanelVisible && panelView === 'subgroups' && (
+            <aside
+              aria-label={`Sub-menu ${currentTitle}`}
+              className="hidden lg:flex w-[248px] shrink-0 border-r border-slate-200 bg-white flex-col justify-between h-full no-print"
+            >
+              <div className="flex-1 flex flex-col min-h-0">
+                <div className="px-3 py-2 bg-[#9FAAB8] text-slate-900 flex items-center justify-between gap-1.5 shrink-0">
+                  <span className="text-xs font-bold truncate">{currentTitle}</span>
+                  <div className="flex items-center gap-1 shrink-0">
                     <button
                       type="button"
-                      onClick={() => setTreeQuery('')}
-                      aria-label="Hapus filter"
-                      className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                      onClick={togglePinTree}
+                      title={
+                        treePinned
+                          ? 'Lepas sematan (panel otomatis tertutup setelah memilih item)'
+                          : 'Sematkan panel agar tetap terbuka saat berpindah item'
+                      }
+                      aria-label={treePinned ? 'Lepas sematan panel' : 'Sematkan panel sub-menu'}
+                      className={`p-1 rounded cursor-pointer transition-colors ${
+                        treePinned
+                          ? 'bg-[#041E42] text-white'
+                          : 'bg-white/80 hover:bg-white text-slate-700'
+                      }`}
                     >
-                      <X className="w-3.5 h-3.5" />
+                      {treePinned ? <PinOff className="w-3 h-3" /> : <Pin className="w-3 h-3" />}
                     </button>
+                    {canEdit && onAddSubgroup && (
+                      <button
+                        type="button"
+                        onClick={onAddSubgroup}
+                        title={addButtonLabel}
+                        className="p-1 rounded bg-white/80 hover:bg-white text-[#041E42] cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="px-3 py-1.5 flex-1 overflow-y-auto">
+                  {subgroups.length === 0 ? (
+                    <p className="py-8 px-3 text-xs text-slate-500 text-center">
+                      Belum ada sub-menu pada grup {selectedGroupCode}.
+                    </p>
+                  ) : (
+                    <div className="relative ml-2 pl-3.5 border-l border-slate-400/75">
+                      {subgroups.map((sg) => {
+                        const isActive = sg.id === effectiveActiveId;
+                        return (
+                          <button
+                            key={sg.id}
+                            ref={isActive ? activeSubgroupBtnRef : undefined}
+                            type="button"
+                            onClick={() => {
+                              onSelectSubgroup(sg.id);
+                              if (!treePinned) {
+                                setPanelView('groups');
+                                onToggleTree(false);
+                              }
+                            }}
+                            className={`relative w-full text-left py-2 px-2 border-b border-slate-100 last:border-b-0 flex items-baseline gap-2.5 text-xs transition-colors cursor-pointer ${
+                              isActive
+                                ? 'bg-slate-100 font-bold text-[#041E42]'
+                                : 'bg-white hover:bg-slate-50 text-[#0070D2]'
+                            }`}
+                          >
+                            <span
+                              aria-hidden="true"
+                              className="absolute -left-3.5 top-1/2 w-3 h-px bg-slate-400/75"
+                            />
+                            <span className="font-mono shrink-0 tabular-nums">{sg.code}</span>
+                            <span className="leading-snug">{sg.title}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
                   )}
                 </div>
               </div>
-            )}
-            <div className="px-2.5 py-2 max-h-64 overflow-y-auto bg-[#F8FAFC]/60">
-              {renderTreeNodes(true)}
-            </div>
-            <button
-              type="button"
-              onClick={() => onToggleTree(false)}
-              className="w-full px-3.5 py-2.5 border-t border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-900 flex items-center gap-2 cursor-pointer"
-            >
-              <ArrowLeft className="w-4 h-4" />
-              <span>Hide</span>
-            </button>
-          </div>
-        )}
-      </div>
 
-      {/* Desktop Compact Scania Multi Group Strip */}
-      <aside
-        aria-label="Main Groups"
-        className="hidden lg:flex w-[42px] shrink-0 bg-white border-r border-slate-200 flex-col justify-between h-full select-none no-print"
-      >
-        <div className="flex-1 overflow-y-auto divide-y divide-slate-200/70">
-          {groups.map((grp) => {
-            const isSelected = grp.code === selectedGroupCode;
-            const count = countsByGroup[grp.code] || 0;
-            const grpTitle = groupTitlesOverride?.[grp.code] || grp.title;
-            return (
               <button
-                key={grp.code}
                 type="button"
-                title={`${grp.code} - ${grpTitle} (${count} item)`}
-                onClick={() => {
-                  if (isSelected) {
-                    onToggleTree(!treeOpen);
-                  } else {
-                    onSelectGroupCode(grp.code);
-                    onToggleTree(true);
-                  }
-                }}
-                className={`w-full h-8 flex items-center justify-center relative text-[11.5px] font-sans tabular-nums transition-colors duration-150 cursor-pointer ${
-                  isSelected
-                    ? 'bg-[#AEB9C8] text-[#041E42] font-bold'
-                    : 'bg-white text-slate-800 hover:bg-slate-100'
-                }`}
+                onClick={() => setPanelView('groups')}
+                title="Kembali ke daftar judul grup utama"
+                className="w-full h-9 px-3.5 border-t border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-900 flex items-center gap-2.5 shrink-0 cursor-pointer"
               >
-                <span className="truncate px-0.5">{grp.code}</span>
+                <ArrowLeft className="w-4 h-4" />
+                <span>Kembali</span>
               </button>
-            );
-          })}
-        </div>
-
-        {canManageGroups && (
-          <div className="border-t border-slate-200 divide-y divide-slate-200 shrink-0 bg-slate-50/70">
-            <button
-              type="button"
-              onClick={() => openGroupManager('add')}
-              title="Tambah Sub-Menu Grup (Engine, Transmisi, dll)"
-              aria-label="Tambah Sub-Menu Grup"
-              className="w-full h-8 flex items-center justify-center text-[#041E42] hover:bg-slate-200/70 cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => openGroupManager('remove')}
-              disabled={groups.length <= 1}
-              title="Kurangi / Hapus Sub-Menu Grup"
-              aria-label="Kurangi Sub-Menu Grup"
-              className="w-full h-8 flex items-center justify-center text-red-600 hover:bg-red-50 disabled:opacity-35 cursor-pointer"
-            >
-              <Minus className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        )}
-
-        <button
-          type="button"
-          onClick={() => onToggleTree(!treeOpen)}
-          title={treeOpen ? 'Sembunyikan Sub-Menu' : 'Tampilkan Sub-Menu'}
-          className="h-9 border-t border-slate-200 flex items-center justify-center text-slate-800 hover:bg-slate-100 hover:text-[#041E42] shrink-0 cursor-pointer"
-        >
-          {treeOpen ? <ArrowLeft className="w-3.5 h-3.5" /> : <ArrowRight className="w-3.5 h-3.5" />}
-        </button>
-      </aside>
+            </aside>
+          )}
+        </>
+      )}
 
       {/* Right Column: Slim Breadcrumb + Relative Body (with Floating Overlay Subgroup Tree) */}
       <div className="flex-1 min-w-0 min-h-0 flex flex-col h-full overflow-hidden print-expand">
@@ -955,104 +950,8 @@ export const ScaniaMultiShell: React.FC<ScaniaMultiShellProps> = ({
           <div className="px-3.5 py-2 border-b border-slate-200 bg-slate-50 shrink-0">{topBanner}</div>
         )}
 
-        {/* Content Viewport with Floating or Pinned Subgroup Tree Drawer */}
+        {/* Content Viewport */}
         <div className="relative flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden print-expand">
-          {(treeOpen || treePinned) && (
-            <aside
-              aria-label={`Sub-menu ${currentTitle}`}
-              className={`hidden lg:flex w-[280px] xl:w-[300px] border-r border-slate-200 bg-white flex-col justify-between no-print ${
-                treePinned
-                  ? 'lg:static lg:shrink-0'
-                  : 'lg:absolute lg:left-0 lg:top-0 lg:bottom-0 lg:z-20 shadow-[4px_0_16px_rgba(15,23,42,0.08)]'
-              }`}
-            >
-              <div className="flex-1 flex flex-col min-h-0">
-                <div className="px-3 py-2 bg-[#F8FAFC] border-b border-slate-200 flex items-center justify-between gap-1.5 shrink-0">
-                  <span className="text-xs font-bold text-[#041E42] truncate">
-                    {selectedGroupCode} {currentTitle}
-                  </span>
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      onClick={togglePinTree}
-                      title={
-                        treePinned
-                          ? 'Lepas sematan (panel otomatis tertutup setelah memilih)'
-                          : 'Sematkan panel agar tetap terbuka saat berpindah dokumen'
-                      }
-                      aria-label={treePinned ? 'Lepas sematan panel' : 'Sematkan panel sub-menu'}
-                      className={`p-1 rounded border cursor-pointer transition-colors ${
-                        treePinned
-                          ? 'bg-[#041E42] border-[#041E42] text-white'
-                          : 'bg-white border-slate-200 hover:bg-slate-100 text-slate-700'
-                      }`}
-                    >
-                      {treePinned ? <PinOff className="w-3 h-3" /> : <Pin className="w-3 h-3" />}
-                    </button>
-                    {canEdit && onAddSubgroup && (
-                      <button
-                        type="button"
-                        onClick={onAddSubgroup}
-                        title={addButtonLabel}
-                        className="p-1 rounded border border-slate-200 bg-white hover:bg-slate-100 text-[#041E42] cursor-pointer"
-                      >
-                        <Plus className="w-3 h-3" />
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {subgroups.length >= 5 && (
-                  <div className="px-2.5 py-2 border-b border-slate-200 bg-white shrink-0">
-                    <div className="relative">
-                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                      <input
-                        type="text"
-                        value={treeQuery}
-                        onChange={(e) => setTreeQuery(e.target.value)}
-                        placeholder="Cari sub-menu atau dokumen..."
-                        className="w-full pl-8 pr-7 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded focus:outline-none focus:border-[#0070D2] focus:bg-white"
-                      />
-                      {treeQuery && (
-                        <button
-                          type="button"
-                          onClick={() => setTreeQuery('')}
-                          aria-label="Hapus filter"
-                          className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                )}
-
-                <div className="px-2.5 py-2 flex-1 overflow-y-auto bg-[#F8FAFC]/50">
-                  {renderTreeNodes(!treePinned)}
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => {
-                  if (treePinned) {
-                    setTreePinned(false);
-                    try {
-                      window.localStorage.setItem('portal_ss9_subgroup_pinned', '0');
-                    } catch {
-                      // ignore
-                    }
-                  }
-                  onToggleTree(false);
-                }}
-                className="w-full px-3.5 py-2.5 border-t border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-900 flex items-center gap-2.5 shrink-0 cursor-pointer"
-              >
-                <ArrowLeft className="w-4 h-4" />
-                <span>Hide</span>
-              </button>
-            </aside>
-          )}
-
           {/* Active Workspace Content */}
           <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden bg-white print-expand">
             {children}

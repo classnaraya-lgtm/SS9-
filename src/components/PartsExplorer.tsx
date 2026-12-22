@@ -175,7 +175,9 @@ export const PartsExplorer: React.FC<PartsExplorerProps> = ({
     setInternalAssemblyId(id);
     onSelectAssemblyId?.(id);
   };
-  const [treeOpen, setTreeOpen] = useState<boolean>(false);
+  const [treeOpen, setTreeOpen] = useState<boolean>(
+    () => typeof window !== 'undefined' && window.innerWidth >= 1024
+  );
   const [techInfoOpen, setTechInfoOpen] = useState<boolean>(false);
   const [editingTechInfo, setEditingTechInfo] = useState<boolean>(false);
   const [techInfoDraft, setTechInfoDraft] = useState<string>('');
@@ -208,7 +210,6 @@ export const PartsExplorer: React.FC<PartsExplorerProps> = ({
   const [assemblyModalOpen, setAssemblyModalOpen] = useState(false);
   const [editingAssembly, setEditingAssembly] = useState<PartAssembly | null>(null);
   const [asmSubgroup, setAsmSubgroup] = useState('');
-  const [asmSubgroupTitle, setAsmSubgroupTitle] = useState('');
   const [asmTitle, setAsmTitle] = useState('');
   const [asmCaption, setAsmCaption] = useState('');
   const [asmDiagramUrl, setAsmDiagramUrl] = useState(IMG_ENGINE_EXPLODED);
@@ -486,7 +487,6 @@ export const PartsExplorer: React.FC<PartsExplorerProps> = ({
     setEditingAssembly(null);
     setAsmSaveError(null);
     setAsmSubgroup(`${selectedGroupCode}-${String((currentSection?.items?.length || 0) + 1).padStart(2, '0')}`);
-    setAsmSubgroupTitle('');
     setAsmTitle('');
     setAsmCaption('');
     setAsmDiagramUrl(IMG_ENGINE_EXPLODED);
@@ -500,7 +500,6 @@ export const PartsExplorer: React.FC<PartsExplorerProps> = ({
     setEditingAssembly(asm);
     setAsmSaveError(null);
     setAsmSubgroup(asm.subgroupCode);
-    setAsmSubgroupTitle(asm.subgroupTitle || '');
     setAsmTitle(asm.title);
     setAsmCaption(asm.diagramCaption);
     setAsmDiagramUrl(asm.diagramUrl || IMG_ENGINE_EXPLODED);
@@ -542,31 +541,25 @@ export const PartsExplorer: React.FC<PartsExplorerProps> = ({
       const excVins = parseVinListInput(asmExcludeVins);
       let next: PartAssembly[];
       if (editingAssembly) {
-        next = existing.map((a) => {
-          if (a.id !== editingAssembly.id) return a;
-          const updated: PartAssembly = {
-            ...a,
-            subgroupCode: asmSubgroup.trim() || `${selectedGroupCode}-01`,
-            title: asmTitle.trim(),
-            diagramCaption: asmCaption.trim(),
-            diagramUrl: asmDiagramUrl.trim() || IMG_ENGINE_EXPLODED,
-            vehicleIds: asmVehicleIds,
-            includeVins: incVins,
-            excludeVins: excVins,
-            updatedAtIso: new Date().toISOString(),
-          };
-          if (asmSubgroupTitle.trim()) {
-            updated.subgroupTitle = asmSubgroupTitle.trim();
-          } else {
-            delete updated.subgroupTitle;
-          }
-          return updated;
-        });
+        next = existing.map((a) =>
+          a.id === editingAssembly.id
+            ? {
+                ...a,
+                subgroupCode: asmSubgroup.trim() || `${selectedGroupCode}-01`,
+                title: asmTitle.trim(),
+                diagramCaption: asmCaption.trim(),
+                diagramUrl: asmDiagramUrl.trim() || IMG_ENGINE_EXPLODED,
+                vehicleIds: asmVehicleIds,
+                includeVins: incVins,
+                excludeVins: excVins,
+                updatedAtIso: new Date().toISOString(),
+              }
+            : a
+        );
       } else {
         const created: PartAssembly = {
           id: `asm_${selectedGroupCode}_${Date.now()}`,
           subgroupCode: asmSubgroup.trim() || `${selectedGroupCode}-01`,
-          ...(asmSubgroupTitle.trim() ? { subgroupTitle: asmSubgroupTitle.trim() } : {}),
           title: asmTitle.trim(),
           vehicleIds: asmVehicleIds,
           includeVins: incVins,
@@ -885,7 +878,6 @@ export const PartsExplorer: React.FC<PartsExplorerProps> = ({
           id: a.id,
           code: a.subgroupCode,
           title: a.title,
-          ...(a.subgroupTitle ? { parentTitle: a.subgroupTitle } : {}),
         }))}
         activeSubgroupId={activeAssembly?.id || null}
         onSelectSubgroup={(id) => {
@@ -964,19 +956,6 @@ export const PartsExplorer: React.FC<PartsExplorerProps> = ({
                   </button>
                 )}
               </div>
-            )}
-
-            {activeAssembly && activeAssembly.subgroupTitle && (
-              <>
-                <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
-                <button
-                  type="button"
-                  onClick={() => setTreeOpen(true)}
-                  className="text-[#0070D2] hover:underline font-medium cursor-pointer truncate max-w-[180px]"
-                >
-                  {activeAssembly.subgroupTitle}
-                </button>
-              </>
             )}
 
             {activeAssembly && (
@@ -1860,19 +1839,6 @@ export const PartsExplorer: React.FC<PartsExplorerProps> = ({
                     className="w-full border border-slate-300 rounded-md px-3 py-2"
                   />
                 </div>
-              </div>
-
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">
-                  Nama Sub-Menu / Folder (Opsional)
-                </label>
-                <input
-                  type="text"
-                  value={asmSubgroupTitle}
-                  onChange={(e) => setAsmSubgroupTitle(e.target.value)}
-                  placeholder="Contoh: Air conditioning (mengelompokkan beberapa gambar dalam 1 folder)"
-                  className="w-full border border-slate-300 rounded-md px-3 py-2"
-                />
               </div>
 
               <div>

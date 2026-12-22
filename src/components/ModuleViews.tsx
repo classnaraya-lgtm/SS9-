@@ -798,7 +798,9 @@ export const ManualsView: React.FC<{
   const [selectedGroupCode, setSelectedGroupCode] = useState<string>(
     () => activeMainGroups[1]?.code || activeMainGroups[0]?.code || '01'
   );
-  const [treeOpen, setTreeOpen] = useState<boolean>(false);
+  const [treeOpen, setTreeOpen] = useState<boolean>(
+    () => typeof window !== 'undefined' && window.innerWidth >= 1024
+  );
   const [wsmTab, setWsmTab] = useState<'work' | 'function' | 'spec' | 'overview'>('work');
 
   useEffect(() => {
@@ -822,8 +824,6 @@ export const ManualsView: React.FC<{
 
   const [docCode, setDocCode] = useState('');
   const [groupCode, setGroupCode] = useState('01');
-  const [subgroupCodeInput, setSubgroupCodeInput] = useState('');
-  const [subgroupTitleInput, setSubgroupTitleInput] = useState('');
   const [title, setTitle] = useState('');
   const [specialTools, setSpecialTools] = useState('');
   const [safetyWarning, setSafetyWarning] = useState('');
@@ -905,8 +905,6 @@ export const ManualsView: React.FC<{
       return (
         m.title.toLowerCase().includes(q) ||
         m.docCode.toLowerCase().includes(q) ||
-        (m.subgroupCode || '').toLowerCase().includes(q) ||
-        (m.subgroupTitle || '').toLowerCase().includes(q) ||
         m.steps.some((s) => s.toLowerCase().includes(q)) ||
         m.specialTools.toLowerCase().includes(q) ||
         (m.functionDescription || '').toLowerCase().includes(q) ||
@@ -929,8 +927,6 @@ export const ManualsView: React.FC<{
       (m) =>
         m.title.toLowerCase().includes(q) ||
         m.docCode.toLowerCase().includes(q) ||
-        (m.subgroupCode || '').toLowerCase().includes(q) ||
-        (m.subgroupTitle || '').toLowerCase().includes(q) ||
         m.steps.some((s) => s.toLowerCase().includes(q)) ||
         (m.functionDescription || '').toLowerCase().includes(q) ||
         (m.overview || '').toLowerCase().includes(q) ||
@@ -943,19 +939,6 @@ export const ManualsView: React.FC<{
         )
     );
   }, [vehicleFilteredItems, globalQuery]);
-
-  const existingSubgroupFolders = useMemo(() => {
-    const byKey = new Map<string, { code: string; title: string }>();
-    items.forEach((m) => {
-      if ((m.groupCode || '00') !== groupCode) return;
-      const code = (m.subgroupCode || '').trim();
-      const t = (m.subgroupTitle || '').trim();
-      if (!code && !t) return;
-      const key = `${code.toUpperCase()}|${t.toUpperCase()}`;
-      if (!byKey.has(key)) byKey.set(key, { code, title: t });
-    });
-    return Array.from(byKey.values());
-  }, [items, groupCode]);
 
   const currentGroupDef =
     activeMainGroups.find((g) => g.code === selectedGroupCode) ||
@@ -1151,8 +1134,6 @@ export const ManualsView: React.FC<{
     const nextIdx = (countsByGroup[targetGrp] || 0) + 1;
     setDocCode(entry?.docCode || `WM-${targetGrp}-${String(nextIdx).padStart(3, '0')}`);
     setGroupCode(targetGrp);
-    setSubgroupCodeInput(entry?.subgroupCode || '');
-    setSubgroupTitleInput(entry?.subgroupTitle || '');
     setTitle(entry?.title || '');
     setSpecialTools(entry?.specialTools || '');
     setSafetyWarning(entry?.safetyWarning || '');
@@ -1236,8 +1217,6 @@ export const ManualsView: React.FC<{
         id: editing?.id || `man_${Date.now()}`,
         docCode: docCode.trim() || `WM-${groupCode}-001`,
         groupCode,
-        ...(subgroupCodeInput.trim() ? { subgroupCode: subgroupCodeInput.trim() } : {}),
-        ...(subgroupTitleInput.trim() ? { subgroupTitle: subgroupTitleInput.trim() } : {}),
         title: title.trim(),
         vehicleIds,
         includeVins: parseVinListInput(includeVinsText),
@@ -1301,8 +1280,6 @@ export const ManualsView: React.FC<{
           id: m.id,
           code: m.docCode,
           title: m.title,
-          parentCode: m.subgroupCode,
-          parentTitle: m.subgroupTitle,
         }))}
         activeSubgroupId={active?.id || null}
         onSelectSubgroup={(id) => {
@@ -1323,19 +1300,6 @@ export const ManualsView: React.FC<{
             >
               {selectedGroupCode} {currentGroupDef.title}
             </button>
-
-            {active && (active.subgroupCode || active.subgroupTitle) && (
-              <>
-                <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
-                <button
-                  type="button"
-                  onClick={() => setTreeOpen(true)}
-                  className="text-[#0070D2] hover:underline font-medium cursor-pointer truncate max-w-[200px]"
-                >
-                  {[active.subgroupCode, active.subgroupTitle].filter(Boolean).join(' ')}
-                </button>
-              </>
-            )}
 
             {active && (
               <>
@@ -2479,60 +2443,6 @@ export const ManualsView: React.FC<{
                         </select>
                       </div>
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3 rounded-lg bg-slate-50 border border-slate-200">
-                      <div>
-                        <label className="block font-semibold text-slate-700 mb-1">
-                          Kode Sub-Menu (Opsional)
-                        </label>
-                        <input
-                          list="wsm-subgroup-codes"
-                          value={subgroupCodeInput}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            setSubgroupCodeInput(val);
-                            const matched = existingSubgroupFolders.find(
-                              (f) => f.code.toLowerCase() === val.trim().toLowerCase() && f.title
-                            );
-                            if (matched && !subgroupTitleInput.trim()) {
-                              setSubgroupTitleInput(matched.title);
-                            }
-                          }}
-                          placeholder={`Contoh: ${groupCode}-75`}
-                          className="w-full border border-slate-300 bg-white rounded-md px-3 py-1.5 font-mono"
-                        />
-                        <datalist id="wsm-subgroup-codes">
-                          {existingSubgroupFolders
-                            .filter((f) => f.code)
-                            .map((f) => (
-                              <option key={`${f.code}-${f.title}`} value={f.code}>
-                                {f.title}
-                              </option>
-                            ))}
-                        </datalist>
-                      </div>
-                      <div className="sm:col-span-2">
-                        <label className="block font-semibold text-slate-700 mb-1">
-                          Nama Sub-Menu / Folder (Opsional)
-                        </label>
-                        <input
-                          list="wsm-subgroup-titles"
-                          value={subgroupTitleInput}
-                          onChange={(e) => setSubgroupTitleInput(e.target.value)}
-                          placeholder="Contoh: Air conditioning (mengelompokkan beberapa dokumen)"
-                          className="w-full border border-slate-300 bg-white rounded-md px-3 py-1.5"
-                        />
-                        <datalist id="wsm-subgroup-titles">
-                          {existingSubgroupFolders
-                            .filter((f) => f.title)
-                            .map((f) => (
-                              <option key={`t-${f.code}-${f.title}`} value={f.title} />
-                            ))}
-                        </datalist>
-                      </div>
-                      <p className="sm:col-span-3 text-[11px] text-slate-500">
-                        Isi sama pada beberapa dokumen (mis. <span className="font-mono">{groupCode}-75</span> · Air conditioning) agar tampil berkelompok seperti struktur pohon WSM.
-                      </p>
-                    </div>
                     <div>
                       <label className="block font-semibold text-slate-700 mb-1">Judul Prosedur</label>
                       <input
@@ -3201,7 +3111,9 @@ export const WiringView: React.FC<{
   const [selectedGroupCode, setSelectedGroupCode] = useState<string>(
     () => activeMainGroups[1]?.code || activeMainGroups[0]?.code || '01'
   );
-  const [treeOpen, setTreeOpen] = useState<boolean>(false);
+  const [treeOpen, setTreeOpen] = useState<boolean>(
+    () => typeof window !== 'undefined' && window.innerWidth >= 1024
+  );
 
   useEffect(() => {
     if (
@@ -3442,23 +3354,11 @@ export const WiringView: React.FC<{
         treeOpen={treeOpen}
         onToggleTree={setTreeOpen}
         countsByGroup={countsByGroup}
-        subgroups={(() => {
-          const sysCounts = new Map<string, number>();
-          filtered.forEach((w) => {
-            const key = (w.system || '').trim().toUpperCase();
-            if (key) sysCounts.set(key, (sysCounts.get(key) || 0) + 1);
-          });
-          return filtered.map((w) => {
-            const sys = (w.system || '').trim();
-            const shared = sys && (sysCounts.get(sys.toUpperCase()) || 0) >= 2;
-            return {
-              id: w.id,
-              code: w.diagramCode,
-              title: w.title,
-              ...(shared ? { parentTitle: sys } : {}),
-            };
-          });
-        })()}
+        subgroups={filtered.map((w) => ({
+          id: w.id,
+          code: w.diagramCode,
+          title: w.title,
+        }))}
         activeSubgroupId={active?.id || null}
         onSelectSubgroup={(id) => {
           setSelectedId(id);
