@@ -1348,7 +1348,7 @@ export async function precacheAppShellResources(): Promise<boolean> {
   }
   try {
     const pagesCache = await caches.open('portal-ss9-pages-cache');
-    const assetsCache = await caches.open('portal-ss9-app-assets');
+    const assetsCache = await caches.open('portal-ss9-app-assets-v2');
 
     for (const navPath of ['/', '/index.html']) {
       try {

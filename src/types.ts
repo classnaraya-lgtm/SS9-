@@ -165,6 +165,34 @@ export interface ManualDiagramAttachment {
   linkedStep?: number;
 }
 
+export type ManualTableSection = 'work' | 'function' | 'spec' | 'overview';
+
+export interface ManualTableCell {
+  text: string;
+  rowSpan?: number;
+  colSpan?: number;
+  /** True when this slot is covered by an earlier anchor cell's rowSpan/colSpan. */
+  merged?: boolean;
+  align?: 'left' | 'center' | 'right';
+  bold?: boolean;
+}
+
+export interface ManualTableRow {
+  /** Wrapped in an object because Firestore does not support nested arrays. */
+  cells: ManualTableCell[];
+}
+
+export interface ManualTableBlock {
+  id: string;
+  title?: string;
+  section: ManualTableSection;
+  /** Number of leading rows rendered as table header (<th>). Default: 1. */
+  headerRows?: number;
+  /** Optional 1-based step number when section === 'work'. */
+  linkedStep?: number;
+  rows: ManualTableRow[];
+}
+
 export interface ManualEntry {
   id: string;
   docCode: string;
@@ -184,6 +212,7 @@ export interface ManualEntry {
   diagrams?: ManualDiagramAttachment[];
   functionDiagrams?: ManualDiagramAttachment[];
   overviewDiagrams?: ManualDiagramAttachment[];
+  tables?: ManualTableBlock[];
   updatedAtIso: string;
 }
 

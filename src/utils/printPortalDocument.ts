@@ -1,5 +1,7 @@
 import { flushSync } from 'react-dom';
 import { resolveLocalMediaUrl } from '../services/localPortalStore';
+import { ManualTableBlock } from '../types';
+import { normalizeTableRows } from '../components/ManualTableEditor';
 
 export type PrintableDocumentSpec =
   | {
@@ -26,6 +28,7 @@ export type PrintableDocumentSpec =
       steps: string[];
       specs: Array<{ label: string; value: string }>;
       diagrams?: Array<{ url: string; caption?: string }>;
+      tables?: ManualTableBlock[];
     }
   | {
       kind: 'picklist';
@@ -142,6 +145,48 @@ export function buildStandalonePrintHtml(
       .filter(Boolean)
       .join('');
 
+    const customTablesHtml = (doc.tables || [])
+      .map((tbl) => {
+        const normRows = normalizeTableRows(tbl.rows);
+        const headerRows = Math.max(0, Math.min(normRows.length, tbl.headerRows ?? 1));
+        const headRows = normRows.slice(0, headerRows);
+        const bodyRows = normRows.slice(headerRows);
+
+        const renderCells = (cells: typeof normRows[number]['cells'], isHead: boolean) =>
+          cells
+            .map((cell) => {
+              if (cell.merged) return '';
+              const attrs: string[] = [];
+              if (cell.rowSpan && cell.rowSpan > 1) attrs.push(`rowspan="${cell.rowSpan}"`);
+              if (cell.colSpan && cell.colSpan > 1) attrs.push(`colspan="${cell.colSpan}"`);
+              const cls: string[] = [];
+              if (cell.align === 'center' || (isHead && !cell.align && (cell.colSpan || 1) > 1)) {
+                cls.push('center');
+              } else if (cell.align === 'right') {
+                cls.push('right');
+              }
+              if (cell.bold) cls.push('bold');
+              if (cls.length > 0) attrs.push(`class="${cls.join(' ')}"`);
+              const tag = isHead ? 'th' : 'td';
+              const text = escapeHtml(cell.text || '').replace(/\n/g, '<br/>') || '&nbsp;';
+              return `<${tag}${attrs.length ? ` ${attrs.join(' ')}` : ''}>${text}</${tag}>`;
+            })
+            .join('');
+
+        const theadHtml = headRows.length
+          ? `<thead>${headRows.map((r) => `<tr>${renderCells(r.cells, true)}</tr>`).join('')}</thead>`
+          : '';
+        const tbodyHtml = bodyRows.length
+          ? `<tbody>${bodyRows.map((r) => `<tr>${renderCells(r.cells, false)}</tr>`).join('')}</tbody>`
+          : '';
+
+        return `<div class="custom-table-wrap">
+          ${tbl.title ? `<h2>${escapeHtml(tbl.title)}</h2>` : ''}
+          <table>${theadHtml}${tbodyHtml}</table>
+        </div>`;
+      })
+      .join('');
+
     bodyContent = `
       <header class="doc-head">
         <div>
@@ -164,7 +209,8 @@ export function buildStandalonePrintHtml(
           ? `<h2>Langkah Prosedur</h2>
              <ol class="steps">${stepsHtml}</ol>`
           : ''
-      }`;
+      }
+      ${customTablesHtml}`;
   } else {
     const totalQty = doc.rows.reduce((sum, r) => sum + (Number(r.quantity) || 0), 0);
     const rowsHtml = doc.rows
@@ -221,6 +267,7 @@ export function buildStandalonePrintHtml(
     .diagram-box img { max-width: 100%; max-height: 400px; height: auto; }
     figcaption { margin-top: 6px; font-size: 11px; color: #475569; }
     table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+    .custom-table-wrap { margin-top: 12px; break-inside: avoid; page-break-inside: avoid; }
     th, td { border: 1px solid #cbd5e1; padding: 6px 8px; vertical-align: top; text-align: left; }
     th { background: #f8fafc; font-weight: 700; color: #334155; font-size: 11px; }
     tr { break-inside: avoid; page-break-inside: avoid; }

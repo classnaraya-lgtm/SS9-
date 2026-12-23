@@ -768,6 +768,22 @@ export const ScaniaMultiShell: React.FC<ScaniaMultiShellProps> = ({
                 <div className="px-3 py-2 bg-[#9FAAB8] text-slate-900 flex items-center justify-between gap-1.5 shrink-0">
                   <span className="text-xs font-bold truncate">{currentTitle}</span>
                   <div className="flex items-center gap-1 shrink-0">
+                    {canManageGroups && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          openGroupManager('add');
+                          setEditingCode(selectedGroupCode);
+                          setEditTitleDraft(currentTitle);
+                          setEditSubtitleDraft(currentGroupDef.subtitle || '');
+                        }}
+                        title={`Ubah Nama Grup ${selectedGroupCode}`}
+                        aria-label={`Ubah Nama Grup ${selectedGroupCode}`}
+                        className="p-1 rounded bg-white/80 hover:bg-white text-[#041E42] cursor-pointer"
+                      >
+                        <Edit3 className="w-3 h-3" />
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={togglePinTree}

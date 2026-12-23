@@ -9,6 +9,7 @@ import {
   tryPrintNowFromModal,
 } from '../utils/printPortalDocument';
 import { triggerBrowserBlobDownload } from '../services/driveBackup';
+import { ManualTableView } from './ManualTableEditor';
 
 interface PrintPreviewModalProps {
   doc: PrintableDocumentSpec | null;
@@ -131,6 +132,15 @@ export const PrintableDocumentBody: React.FC<{ doc: PrintableDocumentSpec }> = (
                 <li key={idx}>{st}</li>
               ))}
             </ol>
+          </div>
+        )}
+        {doc.tables && doc.tables.length > 0 && (
+          <div className="space-y-3">
+            {doc.tables.map((tbl, idx) => (
+              <div key={tbl.id || idx} className="break-inside-avoid">
+                <ManualTableView table={tbl} compact />
+              </div>
+            ))}
           </div>
         )}
       </>

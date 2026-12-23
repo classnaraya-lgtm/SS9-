@@ -38,6 +38,11 @@ import {
 } from 'lucide-react';
 import { CsvImportModal } from './CsvImportModal';
 import { ManualPdfDiagramPickerModal } from './ManualPdfDiagramPickerModal';
+import {
+  ManualTableListEditor,
+  ManualTableView,
+  sanitizeManualTableBlock,
+} from './ManualTableEditor';
 import { PrintPreviewModal } from './PrintPreviewModal';
 import { VinScopeInputs } from './VinScopeInputs';
 import {
@@ -82,6 +87,8 @@ import {
   MaintenanceSchedule,
   ManualDiagramAttachment,
   ManualEntry,
+  ManualTableBlock,
+  ManualTableSection,
   PickListItem,
   ServiceBulletin,
   VehicleModel,
@@ -821,6 +828,9 @@ export const ManualsView: React.FC<{
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<ManualEntry | null>(null);
+  const [editingGroupTitle, setEditingGroupTitle] = useState(false);
+  const [groupTitleDraft, setGroupTitleDraft] = useState('');
+  const [savingGroupTitle, setSavingGroupTitle] = useState(false);
 
   const [docCode, setDocCode] = useState('');
   const [groupCode, setGroupCode] = useState('01');
@@ -837,6 +847,7 @@ export const ManualsView: React.FC<{
   const [diagramsList, setDiagramsList] = useState<ManualDiagramAttachment[]>([]);
   const [functionDiagramsList, setFunctionDiagramsList] = useState<ManualDiagramAttachment[]>([]);
   const [overviewDiagramsList, setOverviewDiagramsList] = useState<ManualDiagramAttachment[]>([]);
+  const [tablesList, setTablesList] = useState<ManualTableBlock[]>([]);
   const [diagramUploading, setDiagramUploading] = useState(false);
   const [diagramError, setDiagramError] = useState<string | null>(null);
   const [pdfDiagramPickerOpen, setPdfDiagramPickerOpen] = useState(false);
@@ -986,6 +997,50 @@ export const ManualsView: React.FC<{
     });
     return { unlinkedActiveDiagrams: unlinked, diagramsByStep: byStep };
   }, [activeDiagrams, actionStepCount]);
+
+  const activeTables = useMemo(
+    () => (Array.isArray(active?.tables) ? active!.tables! : []),
+    [active]
+  );
+
+  const { activeWorkTablesUnlinked, workTablesByStep } = useMemo(() => {
+    const unlinked: ManualTableBlock[] = [];
+    const byStep = new Map<number, ManualTableBlock[]>();
+    for (const tbl of activeTables) {
+      if (tbl.section !== 'work') continue;
+      if (tbl.linkedStep && tbl.linkedStep >= 1 && tbl.linkedStep <= actionStepCount) {
+        const list = byStep.get(tbl.linkedStep) || [];
+        list.push(tbl);
+        byStep.set(tbl.linkedStep, list);
+      } else {
+        unlinked.push(tbl);
+      }
+    }
+    return { activeWorkTablesUnlinked: unlinked, workTablesByStep: byStep };
+  }, [activeTables, actionStepCount]);
+
+  const activeFunctionTables = useMemo(
+    () => activeTables.filter((t) => t.section === 'function'),
+    [activeTables]
+  );
+  const activeSpecTables = useMemo(
+    () => activeTables.filter((t) => t.section === 'spec'),
+    [activeTables]
+  );
+  const activeOverviewTables = useMemo(
+    () => activeTables.filter((t) => t.section === 'overview'),
+    [activeTables]
+  );
+
+  const getEditorTablesForSection = (section: ManualTableSection) =>
+    tablesList.filter((t) => t.section === section);
+
+  const setEditorTablesForSection = (section: ManualTableSection, nextForSection: ManualTableBlock[]) => {
+    setTablesList((prev) => [
+      ...prev.filter((t) => t.section !== section),
+      ...nextForSection.map((t) => ({ ...t, section })),
+    ]);
+  };
 
   useEffect(() => {
     setSplitDiagramIdx(0);
@@ -1152,6 +1207,9 @@ export const ManualsView: React.FC<{
     setDiagramsList(getManualDiagramsList(entry));
     setFunctionDiagramsList(getManualExtraDiagramsList(entry?.functionDiagrams));
     setOverviewDiagramsList(getManualExtraDiagramsList(entry?.overviewDiagrams));
+    setTablesList(
+      Array.isArray(entry?.tables) ? entry!.tables!.map((t) => sanitizeManualTableBlock(t)) : []
+    );
     setDiagramError(null);
     setPdfDiagramPickerOpen(false);
     setPdfDiagramTarget('work');
@@ -1212,6 +1270,7 @@ export const ManualsView: React.FC<{
       const cleanedDiagrams = sanitizeDiagrams(diagramsList);
       const cleanedFunctionDiagrams = sanitizeDiagrams(functionDiagramsList);
       const cleanedOverviewDiagrams = sanitizeDiagrams(overviewDiagramsList);
+      const cleanedTables = tablesList.map((t) => sanitizeManualTableBlock(t));
 
       const record: ManualEntry = {
         id: editing?.id || `man_${Date.now()}`,
@@ -1230,6 +1289,7 @@ export const ManualsView: React.FC<{
         diagrams: cleanedDiagrams,
         functionDiagrams: cleanedFunctionDiagrams,
         overviewDiagrams: cleanedOverviewDiagrams,
+        tables: cleanedTables,
         imageUrl: cleanedDiagrams[0]?.imageUrl || '',
         imageCaption: cleanedDiagrams[0]?.caption || '',
         updatedAtIso: new Date().toISOString(),
@@ -1255,6 +1315,21 @@ export const ManualsView: React.FC<{
     setConfirmDeleteId(null);
   };
 
+  const handleSaveGroupTitle = async () => {
+    const cleanTitle = groupTitleDraft.trim().slice(0, 80);
+    if (!cleanTitle || !onSaveMainGroups) return;
+    setSavingGroupTitle(true);
+    try {
+      const nextGroups = activeMainGroups.map((g) =>
+        g.code === selectedGroupCode ? { ...g, title: cleanTitle } : g
+      );
+      await onSaveMainGroups(nextGroups);
+      setEditingGroupTitle(false);
+    } finally {
+      setSavingGroupTitle(false);
+    }
+  };
+
   const scrollToSection = (sectionDomId: string) => {
     const el = document.getElementById(sectionDomId);
     if (el) {
@@ -1270,6 +1345,7 @@ export const ManualsView: React.FC<{
           setSelectedGroupCode(code);
           setSelectedId(null);
           setConfirmDeleteId(null);
+          setEditingGroupTitle(false);
         }}
         mainGroups={activeMainGroups}
         onSaveMainGroups={onSaveMainGroups}
@@ -1293,13 +1369,63 @@ export const ManualsView: React.FC<{
           <>
             <span className="text-slate-600 font-medium">WSM</span>
             <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
-            <button
-              type="button"
-              onClick={() => setTreeOpen(true)}
-              className="font-semibold text-[#0070D2] hover:underline cursor-pointer"
-            >
-              {selectedGroupCode} {currentGroupDef.title}
-            </button>
+            {editingGroupTitle ? (
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={groupTitleDraft}
+                  onChange={(e) => setGroupTitleDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleSaveGroupTitle();
+                    } else if (e.key === 'Escape') {
+                      setEditingGroupTitle(false);
+                    }
+                  }}
+                  className="border border-slate-300 rounded px-2 py-0.5 text-xs font-semibold text-slate-900 focus:outline-none focus:border-[#041E42]"
+                />
+                <button
+                  type="button"
+                  disabled={savingGroupTitle}
+                  onClick={() => void handleSaveGroupTitle()}
+                  className="px-2 py-0.5 bg-[#041E42] text-white text-[11px] font-semibold rounded cursor-pointer disabled:opacity-50"
+                >
+                  Simpan
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditingGroupTitle(false)}
+                  className="px-2 py-0.5 border border-slate-300 text-[11px] rounded cursor-pointer"
+                >
+                  Batal
+                </button>
+              </div>
+            ) : (
+              <div className="inline-flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setTreeOpen(true)}
+                  className="font-semibold text-[#0070D2] hover:underline cursor-pointer"
+                >
+                  {selectedGroupCode} {currentGroupDef.title}
+                </button>
+                {canEdit && onSaveMainGroups && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setGroupTitleDraft(currentGroupDef.title);
+                      setEditingGroupTitle(true);
+                    }}
+                    title="Ubah Nama Grup"
+                    aria-label="Ubah Nama Grup"
+                    className="p-0.5 text-slate-400 hover:text-[#041E42] rounded cursor-pointer"
+                  >
+                    <Edit3 className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+            )}
 
             {active && (
               <>
@@ -1313,6 +1439,17 @@ export const ManualsView: React.FC<{
                 </button>
                 <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
                 <span className="text-slate-500 truncate max-w-[260px]">{active.title}</span>
+                {canEdit && (
+                  <button
+                    type="button"
+                    onClick={() => openModal(active, 'meta')}
+                    title="Ubah Kode & Judul Manual"
+                    aria-label="Ubah Kode & Judul Manual"
+                    className="p-0.5 text-slate-400 hover:text-[#041E42] rounded cursor-pointer shrink-0"
+                  >
+                    <Edit3 className="w-3 h-3" />
+                  </button>
+                )}
               </>
             )}
           </>
@@ -1449,6 +1586,7 @@ export const ManualsView: React.FC<{
                               : wsmTab === 'overview'
                               ? resolvedOverviewPrintDiagrams
                               : resolvedPrintDiagrams,
+                          tables: activeTables.filter((t) => t.section === wsmTab),
                         };
                         triggerPortalPrint(doc, () => setPrintPreviewDoc(doc));
                       }}
@@ -1865,6 +2003,13 @@ export const ManualsView: React.FC<{
                                       ))}
                                     </div>
                                   )}
+                                  {(workTablesByStep.get(num) || []).length > 0 && (
+                                    <div className="pt-1.5 space-y-2">
+                                      {(workTablesByStep.get(num) || []).map((tbl, tIdx) => (
+                                        <ManualTableView key={tbl.id || tIdx} table={tbl} compact />
+                                      ))}
+                                    </div>
+                                  )}
                                 </div>
                               </li>
                             );
@@ -2074,6 +2219,13 @@ export const ManualsView: React.FC<{
                                     ))}
                                   </div>
                                 )}
+                                {(workTablesByStep.get(num) || []).length > 0 && (
+                                  <div className="pl-9 space-y-3">
+                                    {(workTablesByStep.get(num) || []).map((tbl, tIdx) => (
+                                      <ManualTableView key={tbl.id || tIdx} table={tbl} compact />
+                                    ))}
+                                  </div>
+                                )}
                               </li>
                             );
                           })}
@@ -2107,6 +2259,14 @@ export const ManualsView: React.FC<{
                           </tbody>
                         </table>
                       </div>
+                    </div>
+                  )}
+
+                  {activeWorkTablesUnlinked.length > 0 && (
+                    <div className="space-y-4">
+                      {activeWorkTablesUnlinked.map((tbl, tIdx) => (
+                        <ManualTableView key={tbl.id || tIdx} table={tbl} />
+                      ))}
                     </div>
                   )}
                 </div>
@@ -2168,6 +2328,14 @@ export const ManualsView: React.FC<{
                           />
                         ))}
                       </div>
+                    </div>
+                  )}
+
+                  {activeFunctionTables.length > 0 && (
+                    <div className="space-y-4">
+                      {activeFunctionTables.map((tbl, tIdx) => (
+                        <ManualTableView key={tbl.id || tIdx} table={tbl} />
+                      ))}
                     </div>
                   )}
                 </div>
@@ -2245,6 +2413,14 @@ export const ManualsView: React.FC<{
                           </tbody>
                         </table>
                       </div>
+                    </div>
+                  )}
+
+                  {activeSpecTables.length > 0 && (
+                    <div className="space-y-4">
+                      {activeSpecTables.map((tbl, tIdx) => (
+                        <ManualTableView key={tbl.id || tIdx} table={tbl} />
+                      ))}
                     </div>
                   )}
                 </div>
@@ -2335,6 +2511,14 @@ export const ManualsView: React.FC<{
                       </div>
                     </div>
                   )}
+
+                  {activeOverviewTables.length > 0 && (
+                    <div className="space-y-4">
+                      {activeOverviewTables.map((tbl, tIdx) => (
+                        <ManualTableView key={tbl.id || tIdx} table={tbl} />
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -2344,7 +2528,7 @@ export const ManualsView: React.FC<{
 
       {modalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-2 sm:p-4">
-          <div className="bg-white border border-slate-200 rounded-xl max-w-3xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-xl">
+          <div className="bg-white border border-slate-200 rounded-xl max-w-4xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-xl">
             <div className="px-5 py-3.5 bg-[#041E42] text-white flex items-center justify-between gap-3 shrink-0">
               <div className="min-w-0">
                 <h3 className="text-sm sm:text-base font-bold truncate">
@@ -2550,6 +2734,15 @@ export const ManualsView: React.FC<{
                         Sebut <strong>Gambar 1</strong> dst. untuk tautan klik cepat.
                       </p>
                     </div>
+
+                    <ManualTableListEditor
+                      section="work"
+                      title="Tabel Prosedur / Data Kerja (Dukung Gabung Sel)"
+                      items={getEditorTablesForSection('work')}
+                      stepCount={editorActionStepCount}
+                      onChangeItems={(next) => setEditorTablesForSection('work', next)}
+                      onOpenPdfCrop={() => openPdfPickerFor('work')}
+                    />
                   </div>
                 )}
 
@@ -2582,6 +2775,14 @@ export const ManualsView: React.FC<{
                       onSetError={setDiagramError}
                       onOpenPdfPicker={() => openPdfPickerFor('function')}
                       captionPlaceholder="Keterangan gambar (mis. Skema aliran fluida atau prinsip kerja katup)"
+                    />
+
+                    <ManualTableListEditor
+                      section="function"
+                      title="Tabel Function Description (Dukung Gabung Sel)"
+                      items={getEditorTablesForSection('function')}
+                      onChangeItems={(next) => setEditorTablesForSection('function', next)}
+                      onOpenPdfCrop={() => openPdfPickerFor('function')}
                     />
                   </div>
                 )}
@@ -2719,6 +2920,14 @@ export const ManualsView: React.FC<{
                         </div>
                       )}
                     </div>
+
+                    <ManualTableListEditor
+                      section="spec"
+                      title="Tabel Spesifikasi Custom (Dukung Gabung Sel)"
+                      subtitle="Ideal untuk tabel batas keausan, celah katup, dimensi, atau data multi-kolom dengan header bertingkat."
+                      items={getEditorTablesForSection('spec')}
+                      onChangeItems={(next) => setEditorTablesForSection('spec', next)}
+                    />
                   </div>
                 )}
 
@@ -2751,6 +2960,14 @@ export const ManualsView: React.FC<{
                       onSetError={setDiagramError}
                       onOpenPdfPicker={() => openPdfPickerFor('overview')}
                       captionPlaceholder="Keterangan gambar (mis. Lokasi komponen pada sasis atau ikhtisar unit)"
+                    />
+
+                    <ManualTableListEditor
+                      section="overview"
+                      title="Tabel Ringkasan Overview (Dukung Gabung Sel)"
+                      items={getEditorTablesForSection('overview')}
+                      onChangeItems={(next) => setEditorTablesForSection('overview', next)}
+                      onOpenPdfCrop={() => openPdfPickerFor('overview')}
                     />
                   </div>
                 )}
@@ -3133,6 +3350,9 @@ export const WiringView: React.FC<{
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<WiringDiagram | null>(null);
+  const [editingGroupTitle, setEditingGroupTitle] = useState(false);
+  const [groupTitleDraft, setGroupTitleDraft] = useState('');
+  const [savingGroupTitle, setSavingGroupTitle] = useState(false);
   const [diagramCode, setDiagramCode] = useState('WD-01-001');
   const [groupCode, setGroupCode] = useState('01');
   const [system, setSystem] = useState('');
@@ -3340,6 +3560,21 @@ export const WiringView: React.FC<{
     setConfirmDeleteId(null);
   };
 
+  const handleSaveGroupTitle = async () => {
+    const cleanTitle = groupTitleDraft.trim().slice(0, 80);
+    if (!cleanTitle || !onSaveMainGroups) return;
+    setSavingGroupTitle(true);
+    try {
+      const nextGroups = activeMainGroups.map((g) =>
+        g.code === selectedGroupCode ? { ...g, title: cleanTitle } : g
+      );
+      await onSaveMainGroups(nextGroups);
+      setEditingGroupTitle(false);
+    } finally {
+      setSavingGroupTitle(false);
+    }
+  };
+
   return (
     <>
       <ScaniaMultiShell
@@ -3348,6 +3583,7 @@ export const WiringView: React.FC<{
           setSelectedGroupCode(code);
           setSelectedId(null);
           setConfirmDeleteId(null);
+          setEditingGroupTitle(false);
         }}
         mainGroups={activeMainGroups}
         onSaveMainGroups={onSaveMainGroups}
@@ -3371,13 +3607,63 @@ export const WiringView: React.FC<{
           <>
             <span className="text-slate-600 font-medium">Wiring</span>
             <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
-            <button
-              type="button"
-              onClick={() => setTreeOpen(true)}
-              className="font-semibold text-[#0070D2] hover:underline cursor-pointer"
-            >
-              {selectedGroupCode} {currentGroupDef.title}
-            </button>
+            {editingGroupTitle ? (
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={groupTitleDraft}
+                  onChange={(e) => setGroupTitleDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleSaveGroupTitle();
+                    } else if (e.key === 'Escape') {
+                      setEditingGroupTitle(false);
+                    }
+                  }}
+                  className="border border-slate-300 rounded px-2 py-0.5 text-xs font-semibold text-slate-900 focus:outline-none focus:border-[#041E42]"
+                />
+                <button
+                  type="button"
+                  disabled={savingGroupTitle}
+                  onClick={() => void handleSaveGroupTitle()}
+                  className="px-2 py-0.5 bg-[#041E42] text-white text-[11px] font-semibold rounded cursor-pointer disabled:opacity-50"
+                >
+                  Simpan
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditingGroupTitle(false)}
+                  className="px-2 py-0.5 border border-slate-300 text-[11px] rounded cursor-pointer"
+                >
+                  Batal
+                </button>
+              </div>
+            ) : (
+              <div className="inline-flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setTreeOpen(true)}
+                  className="font-semibold text-[#0070D2] hover:underline cursor-pointer"
+                >
+                  {selectedGroupCode} {currentGroupDef.title}
+                </button>
+                {canEdit && onSaveMainGroups && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setGroupTitleDraft(currentGroupDef.title);
+                      setEditingGroupTitle(true);
+                    }}
+                    title="Ubah Nama Grup"
+                    aria-label="Ubah Nama Grup"
+                    className="p-0.5 text-slate-400 hover:text-[#041E42] rounded cursor-pointer"
+                  >
+                    <Edit3 className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+            )}
 
             {active && (
               <>

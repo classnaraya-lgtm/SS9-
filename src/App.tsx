@@ -32,7 +32,7 @@ import {
   WiringView,
 } from './components/ModuleViews';
 import { EditorControlCenter } from './components/EditorControlCenter';
-import { OfflineIndicator } from './components/PWAControls';
+import { OfflineIndicator, PWAUpdateBanner } from './components/PWAControls';
 import { PortalPrintSheetMount } from './components/PrintPreviewModal';
 import {
   BUILTIN_DIAGRAM_PRESETS,
@@ -2402,6 +2402,7 @@ function MainPortal() {
         )}
       </main>
       <OfflineIndicator />
+      <PWAUpdateBanner />
     </div>
     <PortalPrintSheetMount />
     </>

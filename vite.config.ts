@@ -95,9 +95,10 @@ export default defineConfig(() => {
               urlPattern: ({ request, url }) =>
                 url.origin === self.location.origin &&
                 ['script', 'style', 'worker', 'font', 'manifest'].includes(request.destination),
-              handler: 'StaleWhileRevalidate',
+              handler: 'NetworkFirst',
               options: {
-                cacheName: 'portal-ss9-app-assets',
+                cacheName: 'portal-ss9-app-assets-v2',
+                networkTimeoutSeconds: 3,
                 expiration: {
                   maxEntries: 250,
                   maxAgeSeconds: 60 * 60 * 24 * 30,

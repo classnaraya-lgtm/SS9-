@@ -275,7 +275,11 @@ export const PartsExplorer: React.FC<PartsExplorerProps> = ({
     const map: Record<string, string> = {};
     for (const grp of activeMainGroups) {
       const sec = sectionsMap[`parts_${grp.code}`];
-      if (sec?.groupTitle) map[grp.code] = sec.groupTitle;
+      const defaultTitle = SCANIA_MAIN_GROUPS.find((d) => d.code === grp.code)?.title;
+      // Only use legacy per-section groupTitle when mainGroups still has its default label
+      if (sec?.groupTitle && (!defaultTitle || grp.title === defaultTitle)) {
+        map[grp.code] = sec.groupTitle;
+      }
     }
     return map;
   }, [activeMainGroups, sectionsMap]);
@@ -812,15 +816,22 @@ export const PartsExplorer: React.FC<PartsExplorerProps> = ({
   };
 
   const handleSaveGroupTitle = async () => {
-    if (!groupTitleDraft.trim()) return;
+    const cleanTitle = groupTitleDraft.trim().slice(0, 80);
+    if (!cleanTitle) return;
     setSaving(true);
     setPinSaveError(null);
     try {
       await onSaveGroupAssemblies(
         selectedGroupCode,
-        groupTitleDraft.trim(),
+        cleanTitle,
         currentSection?.items || []
       );
+      if (onSaveMainGroups) {
+        const nextGroups = activeMainGroups.map((g) =>
+          g.code === selectedGroupCode ? { ...g, title: cleanTitle } : g
+        );
+        await onSaveMainGroups(nextGroups);
+      }
       setEditingGroupTitle(false);
     } catch (err) {
       setPinSaveError(
