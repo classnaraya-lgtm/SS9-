@@ -132,11 +132,31 @@ function normalizeCalloutPosKey(raw: string): string {
     .toUpperCase();
 }
 
+function sortExtractedBomByPos(rows: ExtractedBomDraft[]): ExtractedBomDraft[] {
+  return [...rows].sort((a, b) => {
+    const ka = a.pos.trim();
+    const kb = b.pos.trim();
+    if (!ka && !kb) return 0;
+    if (!ka) return 1;
+    if (!kb) return -1;
+    return ka.localeCompare(kb, undefined, { numeric: true, sensitivity: 'base' });
+  });
+}
+
 function mergeDiscoveredHotspotsIntoBom(
   prevRows: ExtractedBomDraft[],
   spots: PartCalloutHotspot[]
 ): ExtractedBomDraft[] {
   if (spots.length === 0) return prevRows;
+  // When scanned/filled BOM rows already exist, hide/skip mismatched empty callout rows
+  // so only real part items stay in the list (diagram pins remain intact in detectedHotspots).
+  const hasFilledRows = prevRows.some(
+    (row) => row.partNumber.trim() !== '' || row.description.trim() !== ''
+  );
+  if (hasFilledRows) {
+    return sortExtractedBomByPos(prevRows);
+  }
+
   const seenKeys = new Set<string>();
   for (const row of prevRows) {
     const key = normalizeCalloutPosKey(row.pos);
@@ -163,15 +183,7 @@ function mergeDiscoveredHotspotsIntoBom(
   });
 
   if (additions.length === 0) return prevRows;
-  const combined = [...prevRows, ...additions];
-  return combined.sort((a, b) => {
-    const ka = a.pos.trim();
-    const kb = b.pos.trim();
-    if (!ka && !kb) return 0;
-    if (!ka) return 1;
-    if (!kb) return -1;
-    return ka.localeCompare(kb, undefined, { numeric: true, sensitivity: 'base' });
-  });
+  return sortExtractedBomByPos([...prevRows, ...additions]);
 }
 
 function incrementSubgroupCode(
@@ -1475,7 +1487,7 @@ export const PdfPartbookExtractorModal: React.FC<PdfPartbookExtractorModalProps>
   const selectedBomCount = useMemo(
     () =>
       bomRows.filter(
-        (r) => r.selected && (r.partNumber.trim() || r.description.trim() || r.pos.trim())
+        (r) => r.selected && (r.partNumber.trim() || r.description.trim())
       ).length,
     [bomRows]
   );
@@ -1625,17 +1637,17 @@ export const PdfPartbookExtractorModal: React.FC<PdfPartbookExtractorModalProps>
         await new Promise<void>((resolve) => setTimeout(resolve, 0));
       }
 
-      const bomItems: PartBomItem[] = workingRows
-        .filter((r) => r.selected && (r.partNumber.trim() || r.description.trim() || r.pos.trim()))
-        .map((r, i) => ({
-          id: `bom_pdf_${Date.now()}_${i}`,
-          pos: r.pos.trim() || String(i + 1),
-          partNumber: r.partNumber.trim().toUpperCase(),
-          description: r.description.trim(),
-          qty: r.qty.trim() || '1',
-          supersession: r.supersession.trim() || '-',
-          note: r.note.trim(),
-        }));
+      const bomItems: PartBomItem[] = sortExtractedBomByPos(
+        workingRows.filter((r) => r.selected && (r.partNumber.trim() || r.description.trim()))
+      ).map((r, i) => ({
+        id: `bom_pdf_${Date.now()}_${i}`,
+        pos: r.pos.trim() || String(i + 1),
+        partNumber: r.partNumber.trim().toUpperCase(),
+        description: r.description.trim(),
+        qty: r.qty.trim() || '1',
+        supersession: r.supersession.trim() || '-',
+        note: r.note.trim(),
+      }));
 
       const savedSubgroup =
         subgroupCode.trim() ||
@@ -2900,15 +2912,15 @@ export const PdfPartbookExtractorModal: React.FC<PdfPartbookExtractorModalProps>
                             )}
                           </div>
                         ) : (
-                          <table className="w-full min-w-[440px] text-left border-collapse text-[11px]">
+                          <table className="w-full min-w-[470px] text-left border-collapse text-[11px]">
                             <thead className="sticky top-0 bg-slate-100 border-b border-slate-200 text-slate-700 font-bold">
                               <tr>
                                 <th className="py-1.5 px-1.5 w-6"></th>
-                                <th className="py-1.5 px-1 w-9">Po.</th>
-                                <th className="py-1.5 px-1 w-[108px]">Part nu.</th>
+                                <th className="py-1.5 px-1 w-14 min-w-[56px] text-center">Po.</th>
+                                <th className="py-1.5 px-1 w-[112px]">Part nu.</th>
                                 <th className="py-1.5 px-1 min-w-[140px]">Designation</th>
-                                <th className="py-1.5 px-1 w-10">Qty</th>
-                                <th className="py-1.5 px-1 w-12">Ket.</th>
+                                <th className="py-1.5 px-1 w-12 min-w-[48px] text-center">Qty</th>
+                                <th className="py-1.5 px-1 w-14">Ket.</th>
                                 <th className="py-1.5 px-1 w-6"></th>
                               </tr>
                             </thead>
@@ -2932,9 +2944,10 @@ export const PdfPartbookExtractorModal: React.FC<PdfPartbookExtractorModalProps>
                                       className="cursor-pointer"
                                     />
                                   </td>
-                                  <td className="p-1">
+                                  <td className="p-0.5">
                                     <input
                                       value={row.pos}
+                                      title={row.pos}
                                       onChange={(e) =>
                                         setBomRows((prev) =>
                                           prev.map((x) =>
@@ -2942,7 +2955,10 @@ export const PdfPartbookExtractorModal: React.FC<PdfPartbookExtractorModalProps>
                                           )
                                         )
                                       }
-                                      className="w-full border border-slate-200 rounded px-1.5 py-1 font-mono tabular-nums"
+                                      onBlur={() =>
+                                        setBomRows((prev) => sortExtractedBomByPos(prev))
+                                      }
+                                      className="w-full min-w-[50px] border border-slate-200 rounded px-1 py-1 font-mono text-center tabular-nums"
                                     />
                                   </td>
                                   <td className="p-1">
@@ -2978,9 +2994,10 @@ export const PdfPartbookExtractorModal: React.FC<PdfPartbookExtractorModalProps>
                                       className="w-full border border-slate-200 rounded px-1.5 py-1 placeholder:text-slate-300"
                                     />
                                   </td>
-                                  <td className="p-1">
+                                  <td className="p-0.5">
                                     <input
                                       value={row.qty}
+                                      title={row.qty}
                                       onChange={(e) =>
                                         setBomRows((prev) =>
                                           prev.map((x) =>
@@ -2988,7 +3005,7 @@ export const PdfPartbookExtractorModal: React.FC<PdfPartbookExtractorModalProps>
                                           )
                                         )
                                       }
-                                      className="w-full border border-slate-200 rounded px-1.5 py-1 font-mono text-center tabular-nums"
+                                      className="w-full min-w-[42px] border border-slate-200 rounded px-1 py-1 font-mono text-center tabular-nums"
                                     />
                                   </td>
                                   <td className="p-1">

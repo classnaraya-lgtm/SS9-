@@ -62,12 +62,27 @@ function normalizeBomPosKey(raw: string): string {
     .toUpperCase();
 }
 
+function isEmptyBomRow(row: Pick<PartBomItem, 'partNumber' | 'description'>): boolean {
+  return !(row.partNumber || '').trim() && !(row.description || '').trim();
+}
+
+function sortBomRowsByPos<T extends { pos: string }>(rows: T[]): T[] {
+  return [...rows].sort((a, b) => {
+    const ka = (a.pos || '').trim();
+    const kb = (b.pos || '').trim();
+    if (!ka && !kb) return 0;
+    if (!ka) return 1;
+    if (!kb) return -1;
+    return ka.localeCompare(kb, undefined, { numeric: true, sensitivity: 'base' });
+  });
+}
+
 function mergeBomRowsSmart(
   existing: PartBomItem[],
   incoming: PartBomItem[],
   mode: 'replace' | 'append'
 ): PartBomItem[] {
-  if (mode === 'replace') return incoming;
+  if (mode === 'replace') return sortBomRowsByPos(incoming);
   const result = existing.map((r) => ({ ...r }));
   const filledPlaceholderIndices = new Set<number>();
 
@@ -78,8 +93,7 @@ function mergeBomRowsSmart(
       matchedIdx = result.findIndex(
         (r, idx) =>
           !filledPlaceholderIndices.has(idx) &&
-          !r.partNumber.trim() &&
-          !r.description.trim() &&
+          isEmptyBomRow(r) &&
           normalizeBomPosKey(r.pos) === incKey
       );
     }
@@ -94,7 +108,7 @@ function mergeBomRowsSmart(
       result.push(inc);
     }
   }
-  return result;
+  return sortBomRowsByPos(result);
 }
 
 function mergeHotspotsPreserveTwins(
@@ -240,6 +254,7 @@ export const PartsExplorer: React.FC<PartsExplorerProps> = ({
   const [saving, setSaving] = useState(false);
   const [asmSaveError, setAsmSaveError] = useState<string | null>(null);
   const [bomSaveError, setBomSaveError] = useState<string | null>(null);
+  const [showEmptyBomRows, setShowEmptyBomRows] = useState(false);
   const [printPreviewDoc, setPrintPreviewDoc] = useState<PrintableDocumentSpec | null>(null);
 
   const activeMainGroups = useMemo(
@@ -406,18 +421,28 @@ export const PartsExplorer: React.FC<PartsExplorerProps> = ({
 
   useEffect(() => {
     setHighlightedSpotIdx(null);
+    setShowEmptyBomRows(false);
   }, [activeAssembly?.id]);
 
-  const visibleBom = useMemo(() => {
-    if (!activeAssembly) return [];
-    return activeAssembly.bom.filter((row) =>
+  const { visibleBom, hiddenEmptyBomCount, totalEmptyBomCount } = useMemo(() => {
+    if (!activeAssembly) {
+      return { visibleBom: [] as PartBomItem[], hiddenEmptyBomCount: 0, totalEmptyBomCount: 0 };
+    }
+    const vinMatched = activeAssembly.bom.filter((row) =>
       matchesVinFilter({
         includeVins: row.includeVins,
         excludeVins: row.excludeVins,
         activeVin,
       })
     );
-  }, [activeAssembly, activeVin]);
+    const emptyCount = vinMatched.filter(isEmptyBomRow).length;
+    const filtered = showEmptyBomRows ? vinMatched : vinMatched.filter((r) => !isEmptyBomRow(r));
+    return {
+      visibleBom: sortBomRowsByPos(filtered),
+      hiddenEmptyBomCount: showEmptyBomRows ? 0 : emptyCount,
+      totalEmptyBomCount: emptyCount,
+    };
+  }, [activeAssembly, activeVin, showEmptyBomRows]);
 
   const handlePrintDiagram = () => {
     if (!activeAssembly) return;
@@ -637,36 +662,38 @@ export const PartsExplorer: React.FC<PartsExplorerProps> = ({
     try {
       const incVins = parseVinListInput(bomIncludeVins);
       const excVins = parseVinListInput(bomExcludeVins);
-      const nextBom: PartBomItem[] = editingBom
-        ? activeAssembly.bom.map((b) =>
-            b.id === editingBom.id
-              ? {
-                  ...b,
-                  pos: bomPos.trim() || '1',
-                  partNumber: bomPartNo.trim(),
-                  description: bomDesc.trim(),
-                  qty: bomQty.trim() || '1',
-                  supersession: bomSup.trim() || '-',
-                  note: bomNote.trim(),
-                  includeVins: incVins,
-                  excludeVins: excVins,
-                }
-              : b
-          )
-        : [
-            ...activeAssembly.bom,
-            {
-              id: `bom_${Date.now()}`,
-              pos: bomPos.trim() || String(activeAssembly.bom.length + 1),
-              partNumber: bomPartNo.trim(),
-              description: bomDesc.trim(),
-              qty: bomQty.trim() || '1',
-              supersession: bomSup.trim() || '-',
-              note: bomNote.trim(),
-              includeVins: incVins,
-              excludeVins: excVins,
-            },
-          ];
+      const nextBom: PartBomItem[] = sortBomRowsByPos(
+        editingBom
+          ? activeAssembly.bom.map((b) =>
+              b.id === editingBom.id
+                ? {
+                    ...b,
+                    pos: bomPos.trim() || '1',
+                    partNumber: bomPartNo.trim(),
+                    description: bomDesc.trim(),
+                    qty: bomQty.trim() || '1',
+                    supersession: bomSup.trim() || '-',
+                    note: bomNote.trim(),
+                    includeVins: incVins,
+                    excludeVins: excVins,
+                  }
+                : b
+            )
+          : [
+              ...activeAssembly.bom,
+              {
+                id: `bom_${Date.now()}`,
+                pos: bomPos.trim() || String(activeAssembly.bom.length + 1),
+                partNumber: bomPartNo.trim(),
+                description: bomDesc.trim(),
+                qty: bomQty.trim() || '1',
+                supersession: bomSup.trim() || '-',
+                note: bomNote.trim(),
+                includeVins: incVins,
+                excludeVins: excVins,
+              },
+            ]
+      );
 
       const nextAssemblies = (currentSection?.items || []).map((a) =>
         a.id === activeAssembly.id
@@ -689,7 +716,7 @@ export const PartsExplorer: React.FC<PartsExplorerProps> = ({
     setSaving(true);
     setPinSaveError(null);
     try {
-      const nextBom = activeAssembly.bom.filter((b) => b.id !== bomId);
+      const nextBom = sortBomRowsByPos(activeAssembly.bom.filter((b) => b.id !== bomId));
       const nextAssemblies = (currentSection?.items || []).map((a) =>
         a.id === activeAssembly.id
           ? { ...a, bom: nextBom, updatedAtIso: new Date().toISOString() }
@@ -1617,14 +1644,62 @@ export const PartsExplorer: React.FC<PartsExplorerProps> = ({
                 </div>
               )}
 
+              {totalEmptyBomCount > 0 && canEdit && (
+                <div className="px-3 py-1.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 no-print">
+                  <span>
+                    {hiddenEmptyBomCount > 0
+                      ? `${hiddenEmptyBomCount} baris part kosong disembunyikan.`
+                      : `Menampilkan ${totalEmptyBomCount} baris part kosong.`}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowEmptyBomRows((v) => !v)}
+                      className="text-[#0070D2] hover:underline font-semibold cursor-pointer"
+                    >
+                      {showEmptyBomRows ? 'Sembunyikan' : 'Tampilkan'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={async () => {
+                        if (!activeAssembly) return;
+                        setSaving(true);
+                        try {
+                          const nextBom = sortBomRowsByPos(
+                            activeAssembly.bom.filter((b) => !isEmptyBomRow(b))
+                          );
+                          const nextAssemblies = (currentSection?.items || []).map((a) =>
+                            a.id === activeAssembly.id
+                              ? { ...a, bom: nextBom, updatedAtIso: new Date().toISOString() }
+                              : a
+                          );
+                          await onSaveGroupAssemblies(
+                            selectedGroupCode,
+                            currentGroupTitle,
+                            nextAssemblies
+                          );
+                          setShowEmptyBomRows(false);
+                        } finally {
+                          setSaving(false);
+                        }
+                      }}
+                      className="text-red-600 hover:underline font-semibold cursor-pointer"
+                    >
+                      Hapus Kosong
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div className="flex-1 min-h-0 overflow-y-auto overflow-x-auto overscroll-contain [-webkit-overflow-scrolling:touch] print-expand">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead className="sticky top-0 z-10 bg-slate-100">
                     <tr className="border-b border-slate-200 text-slate-700 font-bold">
-                      <th className="py-1.5 px-2.5 w-10">Po.</th>
+                      <th className="py-1.5 px-2.5 w-14 whitespace-nowrap">Po.</th>
                       <th className="py-1.5 px-2.5">Part nu.</th>
                       <th className="py-1.5 px-2.5">Designation</th>
-                      <th className="py-1.5 px-2.5 text-right w-10">A</th>
+                      <th className="py-1.5 px-2.5 text-right w-12 whitespace-nowrap">A</th>
                       <th className="py-1.5 px-2.5">Additional infor. / Repl.</th>
                       {(canUsePickList || canEdit) && <th className="py-1.5 px-2.5 text-right no-print">Aksi</th>}
                     </tr>
@@ -2265,7 +2340,7 @@ export const PartsExplorer: React.FC<PartsExplorerProps> = ({
               diagramCaption,
               pinStyle,
               hotspots,
-              bom: bomItems,
+              bom: sortBomRowsByPos(bomItems),
               updatedAtIso: new Date().toISOString(),
             };
             nextAssemblies = [...existing, created];
