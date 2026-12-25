@@ -474,6 +474,14 @@ function isLikelyPdfFooterLine(line: string): boolean {
     return true;
   }
 
+  // Partbook model/section/page footer (e.g. "SRT100S  Hydraulic System Assembly  8-43")
+  if (
+    /^[A-Z]{2,6}\d{2,4}[A-Z]?\s+[A-Za-z][A-Za-z0-9\s/&,().-]{3,60}\s+\d{1,2}-\d{1,4}$/.test(n) &&
+    !/^\d{1,3}\s+/.test(n)
+  ) {
+    return true;
+  }
+
   return false;
 }
 
@@ -500,11 +508,13 @@ function isLikelyPartNumberToken(rawToken: string): boolean {
     return digitCount >= 5;
   }
 
-  // Exclude technical units, metric bolt sizes & dimensions (e.g. M12X150, M10X1.5X30, 120X150X12)
+  // Exclude technical units, metric bolt sizes & dimensions (e.g. 12V, 10A, 150MM, M12X150, 120X150X12).
+  // Keep digit count bounded so long part numbers ending in A/V/W/L/C/F (e.g. 150106010181A, 160102160059A) are NOT dropped.
   if (
-    /^\d+(?:\.\d+)?(MM|CM|DM|KM|KG|GR|MG|ML|CL|DL|NM|BAR|PSI|RPM|VDC|VAC|KW|HP|HZ|AH|PCS|PC|EA|SET|BH|V|W|A|L|CC|DB|C|F)$/i.test(
+    /^\d{1,5}(?:\.\d{1,2})?(MM|CM|DM|KM|KG|GR|MG|ML|CL|DL|NM|BAR|PSI|RPM|VDC|VAC|KW|HP|HZ|AH|PCS|PC|EA|SET|BH|CC|DB)$/i.test(
       clean
-    )
+    ) ||
+    /^\d{1,4}(?:\.\d{1,2})?(V|W|A|L|C|F)$/i.test(clean)
   ) {
     return false;
   }
@@ -858,9 +868,12 @@ export function parsePartbookLinesToBom(
   let suggestedTitle = '';
   const bomRows: ExtractedBomDraft[] = [];
 
-  // Detect explicit BOM table header line BEFORE any BOM item row starts
+  // Detect explicit BOM table header line BEFORE BOM item rows begin.
+  // Do NOT stop on a single leading title line that happens to contain a part code
+  // (e.g. "ORT012318044 Right Pump Assemble" placed above "INDEX PART NO. DESCRIPTION...").
   let headerIdx = -1;
   let hasSeePageCol = false;
+  let leadingDataRowCount = 0;
   for (let i = 0; i < Math.min(80, lines.length - 1); i += 1) {
     if (isBomTableHeaderLine(lines[i])) {
       headerIdx = i;
@@ -870,11 +883,19 @@ export function parsePartbookLinesToBom(
       break;
     }
     if (isClearBomDataRowLine(lines[i])) {
-      // BOM rows already started without a recognized header line above — do not skip earlier rows
+      leadingDataRowCount += 1;
       if (/\b(see\s*page|hal\.?)\b/i.test(lines[i])) {
         hasSeePageCol = true;
       }
-      break;
+      // Only abort header search once we see multiple consecutive/numbered data rows
+      // (a single row above the header is usually the page/assembly title code).
+      const startsWithPos = /^\s*\d{1,3}[.)]?\s+[A-Z0-9]{4,}/i.test(lines[i]);
+      if (leadingDataRowCount >= 2 || (startsWithPos && i >= 6)) {
+        break;
+      }
+      if (i >= 18) {
+        break;
+      }
     }
   }
 

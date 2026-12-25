@@ -2181,7 +2181,11 @@ export const PdfPartbookExtractorModal: React.FC<PdfPartbookExtractorModalProps>
                           }}
                           className="absolute border-2 border-[#0070D2] bg-transparent pointer-events-none"
                         >
-                          <span className="absolute -top-5 left-0 bg-[#0070D2] text-white text-[10px] font-mono px-1.5 py-0.5 rounded-t whitespace-nowrap">
+                          <span
+                            className={`absolute left-0 bg-[#0070D2] text-white text-[10px] font-mono px-1.5 py-0.5 whitespace-nowrap ${
+                              cropRect.y < 0.06 ? 'top-0 rounded-br' : '-top-5 rounded-t'
+                            }`}
+                          >
                             {isBomOnlyMode ? 'Area Teks Part Number' : 'Area Diagram'} ({Math.round(cropRect.w * 100)}% × {Math.round(cropRect.h * 100)}%)
                           </span>
                           {!isBomOnlyMode &&
@@ -2896,16 +2900,16 @@ export const PdfPartbookExtractorModal: React.FC<PdfPartbookExtractorModalProps>
                             )}
                           </div>
                         ) : (
-                          <table className="w-full min-w-[500px] text-left border-collapse text-[11px]">
+                          <table className="w-full min-w-[440px] text-left border-collapse text-[11px]">
                             <thead className="sticky top-0 bg-slate-100 border-b border-slate-200 text-slate-700 font-bold">
                               <tr>
-                                <th className="py-1.5 px-2 w-7"></th>
-                                <th className="py-1.5 px-1.5 w-11">Po.</th>
-                                <th className="py-1.5 px-1.5 w-28">Part nu.</th>
-                                <th className="py-1.5 px-1.5 min-w-[140px]">Designation</th>
-                                <th className="py-1.5 px-1.5 w-12">Qty</th>
-                                <th className="py-1.5 px-1.5 w-16">Ket.</th>
-                                <th className="py-1.5 px-1.5 w-7"></th>
+                                <th className="py-1.5 px-1.5 w-6"></th>
+                                <th className="py-1.5 px-1 w-9">Po.</th>
+                                <th className="py-1.5 px-1 w-[108px]">Part nu.</th>
+                                <th className="py-1.5 px-1 min-w-[140px]">Designation</th>
+                                <th className="py-1.5 px-1 w-10">Qty</th>
+                                <th className="py-1.5 px-1 w-12">Ket.</th>
+                                <th className="py-1.5 px-1 w-6"></th>
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-100">
@@ -2960,6 +2964,7 @@ export const PdfPartbookExtractorModal: React.FC<PdfPartbookExtractorModalProps>
                                   <td className="p-1">
                                     <input
                                       value={row.description}
+                                      title={row.description}
                                       placeholder="Kosong (isi saat impor BOM)"
                                       onChange={(e) =>
                                         setBomRows((prev) =>
